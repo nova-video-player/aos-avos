@@ -1106,6 +1106,10 @@ static int videosink_put(STREAM_SINK_VIDEO *sink, VIDEO_FRAME *frame)
 		return 0;
 
 	pthread_mutex_lock(&p->locked.mtx);
+	STREAM *s = (STREAM *)sink->ctx;
+	// The engine clears play_n_video_frames as soon as put() returns. Retain
+	// preview intent on the queued frame for the asynchronous renderer.
+	frame->android_seek_preview = s && (s->seek_paused || s->play_n_video_frames > 0);
 	frame_q_put(&p->locked.venc_q, frame);
 	pthread_cond_broadcast(&p->locked.cond);
 	time = _get_time_l(p);
@@ -2270,6 +2274,7 @@ static void *videosink_thread(void *ctx)
 		unsigned int mode2_preroll_generation = 0;
 		int consumed = 0;
 		int stale_epoch_drop = 0;
+		int render_preview = 0;
 		int audio_lease = 0;
 		while (p->locked.run && !p->locked.error && !has_state_l(p, THREAD_STATE_FLUSHING)) {
 			unsigned int render_generation = p->render_generation;
@@ -2352,6 +2357,19 @@ static void *videosink_thread(void *ctx)
 				f = frame_q_get(&p->locked.venc_q);
 				consumed = 1;
 				stale_epoch_drop = 1;
+				break;
+			}
+			if (f->android_seek_preview) {
+				// Preview has no advancing audio clock. Submit it now instead of
+				// giving it startup latency or consuming a playback reanchor.
+				// Epoch/obsolete-target checks above still reject stale previews.
+				p->hold_audio_active = 0;
+				p->hold_audio_until_ms = 0;
+				p->hold_audio_start_ms = 0;
+				p->hold_audio_applied_ms = 0;
+				f = frame_q_get(&p->locked.venc_q);
+				consumed = 1;
+				render_preview = 1;
 				break;
 			}
 			if (passthrough && p->speed_cadence.enabled)
@@ -2923,6 +2941,10 @@ static void *videosink_thread(void *ctx)
 
 		if (do_render && !stale_epoch_drop) {
 			INT64 now_ns = _get_monotonic_ns();
+			// Preview deadlines are chosen at release, independent of audio and
+			// manual delay. A positive timestamp bypasses libsfdec fallback timing.
+			if (render_preview)
+				render_ts_ns = now_ns;
 			INT64 lateness_ns = now_ns - render_ts_ns;
 			const INT64 k_late_drop_threshold_ns = ANDROID_SYNC_LATE_DROP_NS;
 
@@ -2950,12 +2972,12 @@ static void *videosink_thread(void *ctx)
 					// in this sequence identifies missing diagnostic records.
 					p->render_submit_seq++;
 					// Retain frame timing at level 1 without per-publication tracing.
-					DBGSI serprintf_record("video_render_diag: frame=%d epoch=%d deadline_ns=%lld submit_ns=%lld interval_ms=%.3f anchor_age_ms=%lld phase_ms=%lld render_seq=%llu speed_correction_us=%lld\n",
+					DBGSI serprintf_record("video_render_diag: frame=%d epoch=%d deadline_ns=%lld submit_ns=%lld interval_ms=%.3f anchor_age_ms=%lld phase_ms=%lld render_seq=%llu speed_correction_us=%lld preview=%d\n",
 						f->time, f->epoch, (long long)render_ts_ns, (long long)now_ns,
 						diag_interval_ms, (long long)(now_ns / NSEC_PER_MSEC - diag_ref_ms),
 						(long long)f->time - diag_heard -
 						(render_ts_ns / NSEC_PER_MSEC - diag_ref_ms) + diag_user_delay,
-						(unsigned long long)p->render_submit_seq, (long long)(speed_correction_ns / 1000));
+						(unsigned long long)p->render_submit_seq, (long long)(speed_correction_ns / 1000), render_preview);
 				}
 				int took = time_update_time() - start;
 				p->dropped = 0;
@@ -2976,7 +2998,7 @@ static void *videosink_thread(void *ctx)
 			p->locked.error = 1;
 			pthread_cond_broadcast(&p->locked.cond);
 		}
-		if (presented) {
+		if (presented && !render_preview) {
 			if (mode2_preroll_interval_ns > 0 &&
 				p->render_generation == mode2_preroll_generation &&
 				p->mode2_seek_start_epoch == f->epoch) {

@@ -68,9 +68,9 @@ class SeekPreview:
                 key = (int(fields['epoch']), int(fields['frame']))
             except (KeyError, ValueError):
                 return
-            if key in self.pending:
+            if fields.get('preview') == '1' or key in self.pending:
                 fields['_seek_preview'] = True
-                self.pending.remove(key)
+                self.pending.discard(key)
             elif not self.active:
                 # Once regular output resumes, never borrow an old identity
                 # for a later frame, even if its timestamp happens to match.

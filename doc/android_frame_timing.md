@@ -484,3 +484,14 @@ necessarily a HAL/network fault. Records only describe completed operations;
 no completion record cannot rule out an ongoing stall. Probes preserve errno,
 make no extra AudioTrack queries and are inactive with debug disabled. They
 retain no cross-thread state and do not change clock caches or recovery policy.
+
+### Seek preview submission
+
+sfdec2 captures preview intent when a frame enters the sink, before the engine
+clears its play-N state. Current-epoch previews bypass playback anchoring,
+audio-start holds and lookahead; their release deadline is the current monotonic
+time. Preview submissions do not advance the playback cadence or drain deadline.
+Stale epochs and the existing Mode 2 obsolete-target check still reject obsolete
+frames. Every sink submission overwrites the preview tag, so recycled frames
+return to ordinary timed playback. `video_render_diag` carries `preview=1` for
+these submissions; analyzer compatibility with older deferred-preview logs remains.

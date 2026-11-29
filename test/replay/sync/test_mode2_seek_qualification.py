@@ -183,7 +183,7 @@ int main(void) {
         discard = extract(renderer, 'if (mode2_preroll_interval_ns > 0 && lateness_ns')
         release = extract(renderer, 'static int video_flow_render(')
         completion = extract(renderer, 'if (mode2_preroll_interval_ns > 0 &&\n')
-        self.assertIn(completion, extract(renderer, 'if (presented) {\n\t\t\tif (mode2_'))
+        self.assertIn(completion, extract(renderer, 'if (presented && !render_preview) {\n\t\t\tif (mode2_'))
         run_c(r'''
 #include <assert.h>
 #include <stdint.h>

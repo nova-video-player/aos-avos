@@ -11,6 +11,13 @@ class AnalyzerTests(unittest.TestCase):
     def check(self, text, mode='resume', **overrides):
         return analyze(text, mode, config(overrides))
 
+    def test_explicit_preview_without_deferred_log(self):
+        text = ('1000.000 video_render_diag: frame=10 epoch=2 preview=1\n'
+                '1000.040 video_render_diag: frame=50 epoch=2 preview=0\n')
+        rows = records(text)
+        self.assertTrue(rows[0][2].get('_seek_preview'))
+        self.assertFalse(rows[1][2].get('_seek_preview'))
+
     def test_healthy_recovery(self):
         for mode in ('seek', 'resume'):
             self.assertEqual(self.check(fixture(mode), mode)['healthy'], 1)

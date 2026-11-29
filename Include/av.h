@@ -874,6 +874,8 @@ typedef struct vfr_str {
 	unsigned char	*phys[3];
 	void		*handle[3];
 	const void	*android_handle;
+	// sfdec2 sink-owned intent, overwritten on every queue submission.
+	int             android_seek_preview;
 	int		map_fd[3];
 
 	int		ofs_x;

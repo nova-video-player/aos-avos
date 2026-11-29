@@ -2058,46 +2058,47 @@ serprintf(" ae! ");
 					}
 				}
 
+				// Drained AC3 is already encoded and must bypass all PCM filters.
 				if( run_filter ) {
 					// Apply PCM transforms before the AC3 encoder.
-															// 1. Compression/boost filter
-															if( s->audio_filter_compress && audio_frame.size > 0 ) {
-																// For multichannel audio, skip compression if both boost and night mode are disabled.
-																if( frame_channels > 2 && s->audio_filter_level == 0 && !s->audio_filter_night_on ) {
-																	DBG serprintf("stream_audio: skipping compress filter -- level=%d night_on=%d channels=%d\n",
-																		s->audio_filter_level, s->audio_filter_night_on, frame_channels);
-																} else {
-																	{
-																		// Lazy initialization for AC3 recoding mode
-																		// Check if filter needs to be opened (priv == NULL means not opened yet)
-																		if( ac3_recoding && !s->audio_filter_compress->priv ) {
-																			AUDIO_PROPERTIES props = {0};
-																			props.channels = audio_frame.channels ? audio_frame.channels : s->audio->channels;
-																			props.samplesPerSec = audio_frame.samplesPerSec ? audio_frame.samplesPerSec : s->audio->samplesPerSec;
-																			props.bitsPerSample = audio_frame.bits ? audio_frame.bits : s->audio->bitsPerSample;
-										
-																			DBG serprintf("stream_audio: lazy init compress filter with frame properties (%dch/%dHz)\n",
-																				props.channels, props.samplesPerSec);
-										
-																			if( s->audio_filter_compress->open( s->audio_filter_compress, &props ) ) {
-																				serprintf("stream_audio: ERROR: failed to lazy init compress filter\n");
-																				// Delete the filter to prevent future attempts
-																				if( s->audio_filter_compress->delete ) {
-																					s->audio_filter_compress->delete( s->audio_filter_compress );
-																				}
-																				s->audio_filter_compress = NULL;
-																			} else {
-																				DBG serprintf("stream_audio: compress filter lazy init complete\n");
-																			}
-																		}
-										
-																		if( s->audio_filter_compress ) {
-																			DBG serprintf("stream_audio: applying compress filter\n");
-																			s->audio_filter_compress->filter( s->audio_filter_compress, &audio_frame );
-																		}
-																	}
-																}
-															}					}
+					// 1. Compression/boost filter
+					if( s->audio_filter_compress && audio_frame.size > 0 ) {
+						// For multichannel audio, skip compression if both boost and night mode are disabled.
+						if( frame_channels > 2 && s->audio_filter_level == 0 && !s->audio_filter_night_on ) {
+							DBG serprintf("stream_audio: skipping compress filter -- level=%d night_on=%d channels=%d\n",
+								s->audio_filter_level, s->audio_filter_night_on, frame_channels);
+						} else {
+							{
+								// Lazy initialization for AC3 recoding mode
+								// Check if filter needs to be opened (priv == NULL means not opened yet)
+								if( ac3_recoding && !s->audio_filter_compress->priv ) {
+									AUDIO_PROPERTIES props = {0};
+									props.channels = audio_frame.channels ? audio_frame.channels : s->audio->channels;
+									props.samplesPerSec = audio_frame.samplesPerSec ? audio_frame.samplesPerSec : s->audio->samplesPerSec;
+									props.bitsPerSample = audio_frame.bits ? audio_frame.bits : s->audio->bitsPerSample;
+
+									DBG serprintf("stream_audio: lazy init compress filter with frame properties (%dch/%dHz)\n",
+										props.channels, props.samplesPerSec);
+
+									if( s->audio_filter_compress->open( s->audio_filter_compress, &props ) ) {
+										serprintf("stream_audio: ERROR: failed to lazy init compress filter\n");
+										// Delete the filter to prevent future attempts
+										if( s->audio_filter_compress->delete ) {
+											s->audio_filter_compress->delete( s->audio_filter_compress );
+										}
+										s->audio_filter_compress = NULL;
+									} else {
+										DBG serprintf("stream_audio: compress filter lazy init complete\n");
+									}
+								}
+
+								if( s->audio_filter_compress ) {
+									DBG serprintf("stream_audio: applying compress filter\n");
+									s->audio_filter_compress->filter( s->audio_filter_compress, &audio_frame );
+								}
+							}
+						}
+					}
 					// Mode 3 transforms PCM before it becomes compressed AC3.
 					if (ac3_recoding && s->audio_filter_jni &&
 					    s->audio_filter_jni->filter(s->audio_filter_jni, &audio_frame) < 0) {
@@ -2122,6 +2123,7 @@ serprintf(" ae! ");
 						s->audio_filter->filter( s->audio_filter, &audio_frame );
 					}
 				}
+			}
 				if (!ac3_recoding && s->audio_filter_jni)
 					s->audio_filter_jni->filter(s->audio_filter_jni, &audio_frame);
 				if (ac3_recoding && audio_frame.size > 0 && audio_frame.format != WAVE_FORMAT_AC3) {

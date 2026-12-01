@@ -488,6 +488,81 @@ int main(void) {
     assert(pcm_drift_late_drop_step_ns(0,500000,450000000)==500000);
     assert(pcm_drift_late_drop_step_ns(0,-500000000,450000000)==1000000);
     assert(pcm_drift_late_drop_step_ns(0,500000000,200000000)==1000000);
+
+    // Cold start owns a qualified pair, never a fabricated healthy witness.
+    s.seek_epoch=1; s.audio_speed_diag_epoch=0; s.atempo_commit_count=0;
+    fast=(priv_t){0}; arm(&fast,1,452000000);
+    fast.video_timeline=timeline;
+    fast.pcm_startup_fast_owned=1;
+    fast.pcm_startup_fast_epoch=1;
+    fast.pcm_startup_fast_audio_generation=s.audio_lifecycle_generation;
+    fast.pcm_startup_fast_offset_ns=fast.render_offset_ns;
+    fast.pcm_startup_fast_target_ns=fast.target_offset_ns;
+    const priv_t startup=fast;
+    assert(pcm_drift_fast_eligible_l(&fast,&s,0,1));
+    assert(!fast.pcm_drift_history.healthy);
+#define EXCLUDE_START(obj,field,value) do { fast=startup; \
+    __typeof__((obj).field) old=(obj).field; (obj).field=(value); \
+    assert(!pcm_drift_fast_eligible_l(&fast,&s,0,1)); \
+    assert(!fast.pcm_startup_fast_owned); (obj).field=old; \
+    assert(!pcm_drift_fast_eligible_l(&fast,&s,0,1)); } while(0)
+    EXCLUDE_START(s,paused,1); EXCLUDE_START(s,paused_internal,1);
+    EXCLUDE_START(s,seek_paused,1); EXCLUDE_START(s,audio_reconfiguring,1);
+    EXCLUDE_START(s,audio_start_pending,1); EXCLUDE_START(s,audio_resume_pending,1);
+    EXCLUDE_START(s,play_n_video_frames,1); EXCLUDE_START(s,atempo_commit_count,1);
+    EXCLUDE_START(s,av_delay,50); EXCLUDE_START(s,seek_epoch,2);
+    EXCLUDE_START(s,audio_speed_diag_epoch,1); EXCLUDE_START(s,audio_lifecycle_generation,8);
+    EXCLUDE_START(fast,render_generation,1); EXCLUDE_START(fast,render_offset_ns,0);
+    EXCLUDE_START(fast,target_offset_ns,0); EXCLUDE_START(fast,pcm_resume_slew,1);
+    EXCLUDE_START(fast,pcm_seek_startup_slew,1); EXCLUDE_START(fast,pending_reanchor,1);
+    EXCLUDE_START(fast,slew_active,0); EXCLUDE_START(fast,pcm_startup_slew,0);
+    EXCLUDE_START(fast,pause_armed,1); EXCLUDE_START(fast,pcm_resume_calibration_active,1);
+    EXCLUDE_START(fast.speed_cadence,correction_ns,1);
+    EXCLUDE_START(timeline,speed,1.2); EXCLUDE_START(timeline,ts_anchor,1);
+#undef EXCLUDE_START
+    for(int m=1;m<=3;m++) { fast=startup;
+        assert(!pcm_drift_fast_eligible_l(&fast,&s,m,1));
+        assert(!fast.pcm_startup_fast_owned);
+    }
+    fast=startup; next=(VIDEO_FRAME){.time=1000,.epoch=1,.duration=42};
+    const INT64 startup_offset=fast.render_offset_ns;
+    int frames=0;
+    // Logged 452ms target: regain renderability within 16 distinct 24fps frames.
+    while(452000000-(fast.render_offset_ns-startup_offset)>200000000) {
+        replay_lateness=452000000-(fast.render_offset_ns-startup_offset);
+        INT64 previous=fast.render_offset_ns;
+        advance(&fast,&s,&next,0);
+        assert(fast.render_offset_ns-previous<=16000000);
+        assert(fast.pcm_startup_fast_offset_ns==fast.render_offset_ns);
+        assert(!fast.pcm_drift_history.healthy && !fast.pcm_drift_history.recovery_owned);
+        INT64 once=fast.render_offset_ns;
+        advance(&fast,&s,&next,0); assert(fast.render_offset_ns==once);
+        next.time+=42; assert(++frames<=16);
+    }
+    assert(452000000-(fast.render_offset_ns-startup_offset)==199000000);
+    // Visible frames keep the ordinary 1ms correction all the way to target.
+    replay_lateness=199000000;
+    while(fast.slew_active) {
+        INT64 previous=fast.render_offset_ns;
+        advance(&fast,&s,&next,0);
+        assert(fast.render_offset_ns-previous<=1000000);
+        next.time+=42;
+    }
+    assert(!fast.pcm_startup_fast_owned && fast.render_offset_ns==fast.target_offset_ns);
+    // Explicit pause and seek clear permission even if no frame is rendered.
+    STREAM_SINK_VIDEO startup_sink={.name="sfdec2",.priv=&fast};
+    STREAM_DEC_VIDEO startup_decoder={.name="sfdec2",.priv=&fast,.is_open=1};
+    s.video_sink=&startup_sink; s.video_dec=&startup_decoder;
+    fast=startup; pthread_mutex_init(&fast.locked.mtx,NULL);
+    pthread_mutex_init(&s.audio_lifecycle_mutex,NULL);
+    sfdec2_android_sync_on_pause_locked(&s,1);
+    assert(!fast.pcm_startup_fast_owned && fast.pcm_startup_fast_blocked);
+    pthread_mutex_destroy(&fast.locked.mtx);
+    fast=startup; pthread_mutex_init(&fast.locked.mtx,NULL);
+    sfdec2_reset_sync_state_on_seek_locked(&s);
+    assert(!fast.pcm_startup_fast_owned);
+    pthread_mutex_destroy(&fast.locked.mtx);
+    pthread_mutex_destroy(&s.audio_lifecycle_mutex);
     return 0;
 }
 ''')

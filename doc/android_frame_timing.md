@@ -504,11 +504,27 @@ discarding frames; it neither establishes why the clock drifted nor guarantees
 an invisible transition or a recovery deadline under repeated disturbances.
 
 The renderer rechecks 1x PCM, lifecycle state, current timeline, epoch, audio
-generation, healthy-history ownership, offset and target. Startup, clock
-handoff, resume, seek, negative drift, manual delay, pending speed/cadence
-corrections and passthrough do not qualify. Existing once-per-frame guards and
-history-following apply to accelerated steps too. `PCM late recovery` records
-actual accelerated steps directly to logcat at sink debug level 1.
+generation, healthy-history ownership, offset and target. Clock handoff, resume,
+seek, negative drift, manual delay, pending speed/cadence corrections and
+passthrough do not qualify. Existing once-per-frame guards and history-following
+apply to accelerated steps too.
+
+A separate cold-start permission covers a fresh, qualified wall/heard pair at
+settled 1x in the initial seek epoch. It requires a positive correction no larger
+than 750ms and no speed change since initial positioning. The target, evolving
+offset, render generation, output generation, seek and speed epochs identify its
+owner. Pause, flush, seek, retargeting and timeline changes revoke that permission;
+completion clears it. Unqualified/deferred startup lookups do not acquire it.
+It neither sets healthy drift history nor changes timestamp qualification.
+
+This cold-start correction uses the same 16ms cap only beyond the late-drop
+threshold, returning to 1ms per frame as soon as the frame is renderable. A
+452ms displacement reaches the renderable boundary within 16 distinct frames in
+the fixed-displacement replay, instead of roughly 253 frames at 1ms/frame. This
+is not a wall-clock recovery guarantee: new audio stalls can add displacement.
+The remaining visible correction retains normal pacing. `PCM late recovery`
+records actual accelerated steps directly to logcat at sink debug level 1;
+`startup=1` distinguishes this qualified cold-start path.
 
 ### Slow-operation diagnostics
 

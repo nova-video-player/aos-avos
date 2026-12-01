@@ -189,7 +189,7 @@ int main(void) {
     dispatch(&s, 1, 1, -1, 91520, wall);
     assert(!s.pcm_startup_correction_pending && p.slew_active);
     assert(!p.pending_reanchor && p.pcm_startup_slew && !p.pcm_resume_slew);
-    assert(p.pcm_seek_startup_slew);
+    assert(p.pcm_seek_startup_slew && !p.pcm_startup_fast_owned);
     assert(p.target_offset_ns == wall - 91520LL * 1000000);
     assert(p.target_offset_ns != wall - p.venc_put_time * 1000000LL);
     assert(p.render_offset_ns == 7644943643228LL); // no hard reanchor
@@ -198,7 +198,7 @@ int main(void) {
     dispatch(&s, 1, 2, 84000, 91521, wall);
     assert(!s.pcm_startup_correction_pending);
     assert(p.target_offset_ns == wall - 91521LL * 1000000);
-    // Non-1x speed settling and initial open keep the old startup rate.
+    // Speed settling keeps the old rate; cold start can own late-only recovery.
     s.video_speed_num = 6; s.video_speed_den = 5;
     s.pcm_startup_correction_pending = 1;
     dispatch(&s, 1, 2, 84000, 91521, wall);
@@ -208,6 +208,27 @@ int main(void) {
     s.pcm_startup_correction_pending = 1;
     dispatch(&s, 1, 2, 84000, 91521, wall);
     assert(p.pcm_startup_slew && !p.pcm_seek_startup_slew);
+    assert(p.pcm_startup_fast_owned);
+    assert(p.pcm_startup_fast_target_ns == p.target_offset_ns);
+    assert(p.pcm_startup_fast_offset_ns == p.render_offset_ns);
+    assert(p.pcm_startup_fast_render_generation == p.render_generation);
+    assert(p.pcm_startup_fast_audio_generation == s.audio_lifecycle_generation);
+    // A delayed startup qualification after pause must not acquire permission.
+    p.pcm_startup_fast_blocked = 1;
+    s.pcm_startup_correction_pending = 1;
+    dispatch(&s, 1, 2, 84000, 91521, wall);
+    assert(!p.pcm_startup_fast_owned);
+    p.pcm_startup_fast_blocked = 0;
+    INT64 saved_offset = p.render_offset_ns;
+    const INT64 target = wall - 91521LL * 1000000;
+    // Never accelerate a negative, tiny or implausibly large initial correction.
+    for (int i=0; i<3; i++) {
+        p.render_offset_ns = target + (i==0 ? 50000000 : i==1 ? -7000000 : -751000000);
+        s.pcm_startup_correction_pending=1;
+        dispatch(&s, 1, 2, 84000, 91521, wall);
+        assert(!p.pcm_startup_fast_owned);
+    }
+    p.render_offset_ns = saved_offset;
     s.seek_epoch = s.pcm_startup_correction_seek_epoch = 13;
     // A speed ramp returning to 1x within the same seek epoch must not
     // inherit the faster seek policy, even though its sample is qualified.
@@ -252,6 +273,7 @@ int main(void) {
     // Plain PCM/PlaybackParams retain their existing deferred renderer lookup.
     assert(sfdec2_request_pcm_startup_correction(&s, 0, 0));
     assert(p.pending_reanchor && p.pcm_startup_slew && !p.pcm_seek_startup_slew);
+    assert(!p.pcm_startup_fast_owned);
     pthread_mutex_destroy(&p.locked.mtx);
     pthread_cond_destroy(&p.locked.cond);
 }

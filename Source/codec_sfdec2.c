@@ -365,6 +365,15 @@ typedef struct priv {
 	const void *mode2_slew_frame_handle;
 	int mode2_slew_frame_time;
 	int mode2_slew_frame_epoch;
+	// Qualified cold-start ownership, separate from healthy drift history.
+	int pcm_startup_fast_owned;
+	int pcm_startup_fast_blocked; // a pause ends cold-start eligibility
+	int pcm_startup_fast_epoch;
+	int pcm_startup_fast_speed_epoch;
+	unsigned int pcm_startup_fast_audio_generation;
+	unsigned int pcm_startup_fast_render_generation;
+	INT64 pcm_startup_fast_offset_ns;
+	INT64 pcm_startup_fast_target_ns;
 	int pcm_startup_slew; // bounded PCM startup/resume correction, once per frame
 	int pcm_seek_startup_slew; // qualified software-PCM seek target at 1x
 	int pcm_seek_startup_speed_epoch; // speed generation captured at seek reset
@@ -653,17 +662,15 @@ static int pcm_drift_fast_eligible_l(priv_t *p, STREAM *s, int passthrough, int 
 		!p->slew_active || !p->pcm_startup_slew || p->pcm_resume_slew ||
 		p->pcm_seek_startup_slew || p->mode1_resume_slew || p->mode2_dynamic_slew ||
 		p->mode2_dynamic_fast_slew || p->render_offset_ns == -1 || !p->render_offset_from_audio ||
-		!p->pcm_drift_history.healthy || !p->pcm_drift_history.recovery_owned ||
-		p->render_offset_ns != p->pcm_drift_history.offset_ns ||
-		p->target_offset_ns != p->pcm_drift_history.recovery_target_ns ||
 		p->target_offset_ns <= p->render_offset_ns ||
-		epoch != s->seek_epoch || epoch != p->pcm_drift_history.epoch ||
-		s->audio_lifecycle_generation != p->pcm_drift_history.audio_generation ||
+		epoch != s->seek_epoch ||
 		p->speed_cadence.correction_ns ||
-		p->speed_cadence.calibration_offset_ns != p->speed_cadence.submitted_calibration_offset_ns)
+		p->speed_cadence.calibration_offset_ns != p->speed_cadence.submitted_calibration_offset_ns) {
+		p->pcm_startup_fast_owned = 0;
 		return 0;
+	}
 	timeline_state_t current = timeline_snapshot();
-	return p->video_timeline.speed == 1.0 && current.speed == 1.0 &&
+	int timeline_matches = p->video_timeline.speed == 1.0 && current.speed == 1.0 &&
 		audio_interface_get_audio_speed() == 1.0f &&
 		current.rst_anchor == p->video_timeline.rst_anchor &&
 		current.ts_anchor == p->video_timeline.ts_anchor &&
@@ -671,6 +678,23 @@ static int pcm_drift_fast_eligible_l(priv_t *p, STREAM *s, int passthrough, int 
 		 (p->speed_cadence.timeline.speed == current.speed &&
 		  p->speed_cadence.timeline.rst_anchor == current.rst_anchor &&
 		  p->speed_cadence.timeline.ts_anchor == current.ts_anchor));
+	// A qualified startup pair can own recovery without pretending that this
+	// anchor has already played healthily. Retargeting or any generation change
+	// permanently ends that permission; the ordinary slew remains unchanged.
+	if (p->pcm_startup_fast_owned && (!timeline_matches || s->atempo_commit_count ||
+		epoch != p->pcm_startup_fast_epoch ||
+		s->audio_speed_diag_epoch != p->pcm_startup_fast_speed_epoch ||
+		s->audio_lifecycle_generation != p->pcm_startup_fast_audio_generation ||
+		p->render_generation != p->pcm_startup_fast_render_generation ||
+		p->render_offset_ns != p->pcm_startup_fast_offset_ns ||
+		p->target_offset_ns != p->pcm_startup_fast_target_ns))
+		p->pcm_startup_fast_owned = 0;
+	int drift_owned = p->pcm_drift_history.healthy && p->pcm_drift_history.recovery_owned &&
+		p->render_offset_ns == p->pcm_drift_history.offset_ns &&
+		p->target_offset_ns == p->pcm_drift_history.recovery_target_ns &&
+		epoch == p->pcm_drift_history.epoch &&
+		s->audio_lifecycle_generation == p->pcm_drift_history.audio_generation;
+	return timeline_matches && (drift_owned || p->pcm_startup_fast_owned);
 }
 
 // Called under the renderer mutex only for ordinary PCM startup/drift slew.
@@ -1677,6 +1701,7 @@ static int videosink_put_time( STREAM_SINK_VIDEO *sink, int time )
 	// A preserved wall anchor still has a new timestamp map/cadence. Invalidate
 	// renderer calculations made while its queue lock was temporarily dropped.
 	if (timeline_changed || allow_reanchor) {
+		p->pcm_startup_fast_owned = 0;
 		p->pcm_seek_startup_slew = 0;
 		p->render_generation++;
 	}
@@ -2016,6 +2041,7 @@ static int sfdec2_request_pcm_startup_correction_locked( STREAM *s, int heard_ts
 	if( p->render_offset_ns != -1 && p->render_offset_from_audio ) {
 		// Software PCM supplies a paired wall/heard sample. Do not replace it
 		// with venc_put_time, which may still be clamped to an older clock.
+		p->pcm_startup_fast_owned = 0;
 		p->pending_reanchor = sample_ns ? 0 : 1;
 		p->pcm_resume_sample_stage = 0;
 		p->pcm_resume_calibration_active = 0;
@@ -2043,6 +2069,19 @@ static int sfdec2_request_pcm_startup_correction_locked( STREAM *s, int heard_ts
 			// Invalidate a renderer calculation that dropped this mutex while
 			// the qualified target was being installed.
 			p->render_generation++;
+			// Only the initial, settled 1x qualified pair may accelerate while
+			// frames are already unrenderable. Keep seek/resume/speed policies.
+			INT64 correction_ns = p->target_offset_ns - p->render_offset_ns;
+			p->pcm_startup_fast_owned = !p->pcm_startup_fast_blocked && s->seek_epoch == 1 &&
+				s->audio_speed_diag_epoch == p->pcm_seek_startup_speed_epoch &&
+				s->video_speed_num > 0 && s->video_speed_num == s->video_speed_den &&
+				correction_ns > 0 && correction_ns <= 750000000LL;
+			p->pcm_startup_fast_epoch = s->seek_epoch;
+			p->pcm_startup_fast_speed_epoch = s->audio_speed_diag_epoch;
+			p->pcm_startup_fast_audio_generation = s->audio_lifecycle_generation;
+			p->pcm_startup_fast_render_generation = p->render_generation;
+			p->pcm_startup_fast_offset_ns = p->render_offset_ns;
+			p->pcm_startup_fast_target_ns = p->target_offset_ns;
 			DBGSI serprintf("android_sync: PCM startup qualified target heard=%d target=%lld\n",
 				heard_ts, (long long)p->target_offset_ns);
 		}
@@ -2792,14 +2831,24 @@ static void *videosink_thread(void *ctx)
 				int slew_complete = offset_slew_step(&p->render_offset_ns,
 					p->target_offset_ns, policy, f->duration);
 				if (pcm_drift_step_ns > 1000000LL) DBGSI
-					serprintf_record("android_sync: PCM late recovery frame=%d epoch=%d step_us=%lld remaining_us=%lld wall_ns=%lld\n",
+					serprintf_record("android_sync: PCM late recovery frame=%d epoch=%d step_us=%lld remaining_us=%lld wall_ns=%lld startup=%d\n",
 						f->time, f->epoch, (long long)((p->render_offset_ns - previous_offset_ns) / 1000),
 						(long long)((p->target_offset_ns - p->render_offset_ns) / 1000),
-						(long long)_get_monotonic_ns());
+						(long long)_get_monotonic_ns(), p->pcm_startup_fast_owned);
 				if (p->pcm_startup_slew && !p->pcm_resume_slew &&
 					!p->pcm_seek_startup_slew)
 					pcm_drift_history_follow(&p->pcm_drift_history, previous_offset_ns,
 						p->render_offset_ns, p->target_offset_ns);
+				if (p->pcm_startup_fast_owned) {
+					if (p->pcm_startup_fast_offset_ns == previous_offset_ns &&
+						p->pcm_startup_fast_target_ns == p->target_offset_ns &&
+						p->pcm_startup_fast_render_generation == p->render_generation)
+						p->pcm_startup_fast_offset_ns = p->render_offset_ns;
+					else
+						p->pcm_startup_fast_owned = 0;
+					if (slew_complete)
+						p->pcm_startup_fast_owned = 0;
+				}
 				if (slew_complete) {
 					p->slew_active = 0;
 					if (!p->mode2_dynamic_fast_slew) {
@@ -3496,6 +3545,8 @@ retry_decoder_candidate:
 	p->locked.rotation = video->rotation;
 	p->locked.run = 1;
 	p->prev_paused = 0;
+	p->pcm_startup_fast_owned = 0;
+	p->pcm_startup_fast_blocked = 0;
 	p->pause_start_ms = 0;
 	p->pause_armed = 0;
 	p->pcm_resume_pending = 0;
@@ -3811,6 +3862,7 @@ DBGCV	CLOG();
 	p->render_generation++;
 	p->render_offset_ns = -1;
 	memset(&p->pcm_drift_history, 0, sizeof(p->pcm_drift_history));
+	p->pcm_startup_fast_owned = 0;
 	p->slew_active = 0;
 	p->mode2_dynamic_fast_slew = 0;
 	p->mode2_dynamic_settle_frames = 0;
@@ -4010,6 +4062,7 @@ static void sfdec2_reset_sync_state_on_seek_locked( STREAM *s )
 	p->mode1_sample_wall_ms = 0;
 	p->render_offset_ns = -1;
 	memset(&p->pcm_drift_history, 0, sizeof(p->pcm_drift_history));
+	p->pcm_startup_fast_owned = 0;
 	p->render_offset_from_audio = 0;
 	p->slew_active = 0;
 	p->mode2_dynamic_fast_slew = 0;
@@ -4082,6 +4135,8 @@ static void sfdec2_android_sync_on_pause_locked( STREAM *s, int paused )
 		p->mode2_cold_entry_until_ms = 0;
 		p->pcm_drift.samples = 0;
 		memset(&p->pcm_drift_history, 0, sizeof(p->pcm_drift_history));
+		p->pcm_startup_fast_owned = 0;
+		p->pcm_startup_fast_blocked = 1;
 		p->at_clock_handoff_pending = 0;
 		p->pcm_resume_sample_stage = 0;
 		p->pcm_resume_calibration_active = 0;

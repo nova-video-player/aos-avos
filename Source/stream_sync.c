@@ -83,6 +83,9 @@ void stream_sync_anchor_reset( STREAM *s )
 	pthread_mutex_lock(&pcm_clock_mutex);
 	s->pcm_clock_ref_valid = 0;
 	s->pcm_head_bridge_active = 0;
+	s->pcm_written_valid = 0;
+	s->pcm_presented_valid = 0;
+	s->pcm_written_version++;
 	pthread_mutex_unlock(&pcm_clock_mutex);
 	__atomic_store_n( &s->sink_ref_time, -1, __ATOMIC_RELEASE );
 	__atomic_store_n( &s->vid_ref_time, -1, __ATOMIC_RELEASE );
@@ -1192,6 +1195,9 @@ static int _stream_sync_restart_locked( STREAM *s, int reset_compressed_ledger,
 	pthread_mutex_lock(&pcm_clock_mutex);
 	s->pcm_clock_ref_valid = 0;
 	s->pcm_head_bridge_active = 0;
+	s->pcm_written_valid = 0;
+	s->pcm_presented_valid = 0;
+	s->pcm_written_version++;
 	pthread_mutex_unlock(&pcm_clock_mutex);
 	s->delay         = 0;
 	_stream_pcm_delay_memory_reset( s, preserve_speed_timing );
@@ -2023,6 +2029,115 @@ static int stream_audiotrack_epoch_read( STREAM *s, int *heard )
 	return active;
 }
 
+// Plain 1x PCM has no tempo ledger. Pair its accepted media endpoint with the
+// AudioTrack frame counter on the audio thread, never by combining independent
+// reads of audio_time and samples_written while a blocking write is completing.
+static int _stream_pcm_written_clock_eligible(STREAM *s)
+{
+	return s && s->audio_ctx && s->put_time_mode && s->audio_time >= 0 &&
+		!s->paused && !s->paused_internal && !s->seek_paused &&
+		!s->audio_start_pending && !s->audio_resume_pending && !s->audio_reconfiguring &&
+		!audio_interface_is_audio_speed_enabled() &&
+		fabsf(audio_interface_get_audio_speed() - 1.0f) < 0.001f &&
+		s->video_speed_num == s->video_speed_den &&
+		!stream_audiotrack_epoch_active(s);
+}
+
+void stream_sync_pcm_written(STREAM *s)
+{
+	if( !s )
+		return;
+	UINT64 frames = 0;
+	int rate = 0;
+	int valid = _stream_pcm_written_clock_eligible(s) &&
+		audio_interface_get_written_frames(s->audio_ctx, &frames, &rate) && rate > 0;
+	pthread_mutex_lock(&pcm_clock_mutex);
+	if( !valid || !s->pcm_written_valid || rate != s->pcm_written_rate ||
+		frames < s->pcm_written_frames || s->audio_time < s->pcm_written_ts ||
+		s->seek_epoch != s->pcm_written_seek_epoch ||
+		s->audio_speed_diag_epoch != s->pcm_written_speed_epoch ||
+		s->audio_lifecycle_generation != s->pcm_written_audio_generation )
+		s->pcm_presented_valid = 0;
+	s->pcm_written_version++;
+	s->pcm_written_valid = valid;
+	if( valid ) {
+		s->pcm_written_frames = frames;
+		s->pcm_written_rate = rate;
+		s->pcm_written_ts = s->audio_time;
+		s->pcm_written_seek_epoch = s->seek_epoch;
+		s->pcm_written_speed_epoch = s->audio_speed_diag_epoch;
+		s->pcm_written_audio_generation = s->audio_lifecycle_generation;
+	}
+	pthread_mutex_unlock(&pcm_clock_mutex);
+}
+
+// Only the DAC timestamp can replace the cached-delay clock without learning a
+// different mixer/route latency. The AudioTrack accessor already projects its
+// timestamp at the output rate, bounds it by accepted samples, and rejects an
+// expired cache. Do not treat its playback-head fallback as the same clock.
+static int _stream_pcm_written_heard(STREAM *s, int fallback, int timestamp_allowed,
+	int *pcm_source)
+{
+	int eligible = _stream_pcm_written_clock_eligible(s);
+	pthread_mutex_lock(&pcm_clock_mutex);
+	int valid = eligible && s->pcm_written_valid &&
+		s->pcm_written_seek_epoch == s->seek_epoch &&
+		s->pcm_written_speed_epoch == s->audio_speed_diag_epoch &&
+		s->pcm_written_audio_generation == s->audio_lifecycle_generation;
+	if( !valid ) {
+		s->pcm_written_valid = 0;
+		s->pcm_presented_valid = 0;
+	}
+	unsigned int version = s->pcm_written_version;
+	pthread_mutex_unlock(&pcm_clock_mutex);
+	if( !valid )
+		return fallback;
+
+	UINT64 frames = 0;
+	int rate = 0, source = 0, age = 0;
+	int measured = timestamp_allowed && audio_interface_get_presented_frames(
+		s->audio_ctx, &frames, &rate, &source, &age, 0) &&
+		source == AT_PRESENTED_FRAMES_SRC_TIMESTAMP && age >= 0 && age < 2500;
+	int result = fallback;
+	int entered = 0;
+	pthread_mutex_lock(&pcm_clock_mutex);
+	if( s->pcm_written_valid && version == s->pcm_written_version ) {
+		if( measured && rate > 0 && rate == s->pcm_written_rate ) {
+			// A concurrent write may already be visible in AudioTrack but not yet
+			// in the media mapping. Never advance past our committed endpoint.
+			UINT64 pending = s->pcm_written_frames - MIN(frames, s->pcm_written_frames);
+			if( pending <= (UINT64)rate * 5 ) {
+				int64_t heard = (int64_t)s->pcm_written_ts - (int64_t)pending * 1000 / rate;
+				if( heard >= INT_MIN + 1LL && heard <= INT_MAX ) {
+					result = (int)heard;
+					// Startup correction needs a fresh paired sample, not the
+					// extended cache used to bridge ordinary timestamp polling.
+					if( pcm_source && age <= 100 &&
+						(!s->pcm_presented_valid || result >= s->pcm_presented_ts) )
+						*pcm_source = AT_PRESENTED_FRAMES_SRC_TIMESTAMP;
+					entered = !s->pcm_presented_valid;
+					if( entered )
+						s->pcm_presented_ts = result;
+					s->pcm_presented_valid = 1;
+				}
+			}
+		}
+	}
+	if( s->pcm_written_valid ) {
+		// Losing timing evidence must not jump backwards to an older cached
+		// delay. The fallback can catch up only as accepted audio advances.
+		if( s->pcm_presented_valid ) {
+			result = MIN(s->pcm_written_ts, MAX(result, s->pcm_presented_ts));
+			s->pcm_presented_ts = result;
+		}
+	}
+	pthread_mutex_unlock(&pcm_clock_mutex);
+	if( entered )
+		DBG serprintf("pcm_written_clock: timestamp mapped heard=%d fallback=%d rate=%d epoch=%d\n",
+			result, fallback, rate, s->seek_epoch);
+	return result;
+}
+
 static int _stream_get_heard_audio_ts_internal( STREAM *s, int fallback_ts,
 	int renderer_locked, int *pcm_latency_us, int *pcm_source )
 {
@@ -2437,6 +2552,9 @@ static int _stream_get_heard_audio_ts_internal( STREAM *s, int fallback_ts,
 			}
 		}
 	}
+
+	if( !passthrough_mode && !is_mode2_sync && !audio_interface_is_audio_speed_enabled() )
+		heard_ts = _stream_pcm_written_heard(s, heard_ts, delay_status.has_dynamic_evidence, pcm_source);
 
 	static int64_t last_diag_wall = 0;
 	if (wall_now > last_diag_wall + 2000) {
@@ -3031,8 +3149,10 @@ int stream_sync_audio( STREAM *s, int audio_time )
 	int anchor_delay = current_av_delay;
 	int diag_log = _sync_diag_should_log(s);
 	int pcm_startup_request_correction = 0;
-	int pcm_startup_ledger_clock = audio_interface_is_audio_speed_enabled() &&
-		audio_interface_is_using_atempo();
+	// Plain PCM now also supplies a DAC presentation sample when trusted.
+	int pcm_startup_ledger_clock = (audio_interface_is_audio_speed_enabled() &&
+		audio_interface_is_using_atempo()) ||
+		(_stream_pcm_written_clock_eligible(s) && delay_status.has_dynamic_evidence);
 
 	_sync_diag_log_state(s, "audio", &delay_status);
 

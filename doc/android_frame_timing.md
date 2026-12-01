@@ -358,6 +358,27 @@ non-zero `render_ts_ns` to MediaCodec for timed release.
   a Java-side requirement in `SubtitleManager`, separate from native duration
   clipping and decoder recovery.
 
+### Plain PCM presentation between write batches
+
+At 1x with audio speed disabled, accepted writes publish a coherent pair of
+AudioTrack output-frame count and media time. Once dynamic timestamp evidence
+is trusted, the heard clock maps the existing extrapolated DAC timestamp through
+that pair instead of subtracting a cached delay from the stepped write cursor.
+The producer and renderer use the same heard-clock accessor. Startup correction
+also waits for a fresh paired timestamp rather than calibrating against a batch
+boundary.
+
+The mapping never reports beyond the committed media endpoint. An expired or
+unavailable DAC timestamp returns to the legacy clock without moving backward;
+a mixer playback-head sample is not silently treated as a DAC timestamp. The
+AudioTrack accessor retains its existing timestamp age and written-frame bounds.
+A cached prediction can bridge polling, but only evidence at most 100ms old may
+qualify startup correction. PCM state is serialized independently of renderer
+locks, with AudioTrack calls outside that mutex; a query crossing publication is
+discarded. Pause, seek, output, rate and speed transitions invalidate the mapping.
+Passthrough, AC3 recoding and speed-enabled playback retain their existing clocks.
+`pcm_written_clock` is a DBG-gated activation diagnostic, once per mapping.
+
 ### Persistent PCM clock displacement
 
 PCM keeps its wall anchor across sub-hard clock steps to avoid following write

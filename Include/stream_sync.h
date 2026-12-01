@@ -52,6 +52,7 @@ void stream_audiotrack_epoch_observe_written( STREAM *s, int audio_ts, int heard
 unsigned int stream_audiotrack_epoch_begin( STREAM *s, UINT64 frames, int rate, double fallback );
 void stream_audiotrack_epoch_finish( STREAM *s, unsigned int generation, float speed );
 void stream_sync_pcm_output_reset( STREAM *s );
+void stream_sync_pcm_written( STREAM *s );
 int  stream_sync_pcm_reanchor_update( STREAM *s, int passthrough_active );
 int  stream_sync_pcm_audio_lead_gate( STREAM *s, int ac3_recoding );
 int  stream_sync_audio( STREAM *s, int audio_time );

@@ -3138,6 +3138,8 @@ DBG serprintf("stream_audio: WARNING! s->audio->format changed from %04X to %04X
 							audio_frame.fakeSize = 0;
 						}
 					}
+					if( !passthrough_active && !ac3_recoding )
+						stream_sync_pcm_written(s);
 					if( !passthrough_active && !s->paused &&
 						!__atomic_load_n( &s->audio_resume_write_committed, __ATOMIC_ACQUIRE ) ) {
 						// Publish proof only after positive output and its media clock

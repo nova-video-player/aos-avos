@@ -1089,6 +1089,18 @@ typedef struct STREAM {
 	// Last PCM clock publication before user delay, protected by pcm_clock_mutex
 	// in stream_sync.c (also held for reference/bridge invalidation).
 	// Used only to enter the calibrated playhead without a write-boundary jump.
+	// Accepted-write mapping for the plain 1x PCM presentation clock.
+	// All fields below are protected by pcm_clock_mutex in stream_sync.c.
+	int pcm_written_valid;
+	int pcm_written_ts;
+	UINT64 pcm_written_frames;
+	int pcm_written_rate;
+	int pcm_written_seek_epoch;
+	int pcm_written_speed_epoch;
+	unsigned int pcm_written_audio_generation;
+	unsigned int pcm_written_version;
+	int pcm_presented_valid;
+	int pcm_presented_ts;
 	int		pcm_clock_ref_valid;
 	int		pcm_clock_ref_ts;
 	int64_t		pcm_clock_ref_wall_ms;

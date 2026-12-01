@@ -379,6 +379,31 @@ discarded. Pause, seek, output, rate and speed transitions invalidate the mappin
 Passthrough, AC3 recoding and speed-enabled playback retain their existing clocks.
 `pcm_written_clock` is a DBG-gated activation diagnostic, once per mapping.
 
+### Uncalibrated software-speed PCM at 1x
+
+The existing provisional playback-head bridge can also preserve an established
+fallback phase when a HAL returns a frozen AudioTimestamp counter. Without a
+fresh timestamp publication, it requires at least three distinct advancing head
+observations across 1.5 seconds, a current in-ledger position, and fresh published
+clock references (at most 100ms old). A gap without observed head progress over
+250ms, a counter/rate regression, or a lifecycle mismatch restarts qualification.
+
+On activation, the fixed offset preserves the published clock projected to the
+observation time; it must not put heard audio ahead of the raw mixer head. The
+clock then follows measured head progress through the existing tempo ledger.
+A stalled head stalls the clock. This is continuity evidence, not measured DAC
+or downstream receiver latency, and cannot authorize a speed commit or a startup
+latency correction. It does not repair an existing absolute lipsync offset.
+
+While this estimated bridge owns the clock, queries retain the playback-head
+source rather than alternating with briefly returning timestamps. Independent
+calibration keeps its existing phase-preserving handoff and source policy.
+Pending speed commits, pause, seek/output reset, manual delay or timeline changes
+invalidate the bridge; speed commits still require independently qualified timing.
+Plain PCM and compressed-mode clock selection are unchanged. The existing
+DBG-gated `provisional head handoff` activation record adds `estimated=1` for
+this path (`estimated=0` for the original fresh-timestamp bridge).
+
 ### Persistent PCM clock displacement
 
 PCM keeps its wall anchor across sub-hard clock steps to avoid following write

@@ -83,6 +83,8 @@ void stream_sync_anchor_reset( STREAM *s )
 	pthread_mutex_lock(&pcm_clock_mutex);
 	s->pcm_clock_ref_valid = 0;
 	s->pcm_head_bridge_active = 0;
+	s->pcm_head_bridge_estimated = 0;
+	s->pcm_head_bridge_samples = 0;
 	s->pcm_written_valid = 0;
 	s->pcm_presented_valid = 0;
 	s->pcm_written_version++;
@@ -184,8 +186,14 @@ static int _stream_sync_anchor_publish( STREAM *s, int sink_ref_time, int vid_re
 	timeline_state_t pcm_timeline = timeline_snapshot();
 	pthread_mutex_lock(&pcm_clock_mutex);
 	if( !_stream_pcm_clock_ref_matches(s, pcm_timeline) || !published ||
-		pcm_raw_ts == STREAM_NO_PTS_VALUE || !pcm_source )
+		pcm_raw_ts == STREAM_NO_PTS_VALUE ) {
 		s->pcm_head_bridge_active = 0;
+		s->pcm_head_bridge_estimated = 0;
+		s->pcm_head_bridge_samples = 0;
+	} else if( !pcm_source ) {
+		s->pcm_head_bridge_active = 0;
+		s->pcm_head_bridge_estimated = 0;
+	}
 	s->pcm_clock_ref_valid = published && pcm_raw_ts != STREAM_NO_PTS_VALUE && s->put_time_mode &&
 		!s->paused && !s->paused_internal && !s->seek_paused &&
 		!s->audio_start_pending && !s->audio_resume_pending &&
@@ -246,8 +254,9 @@ static int _stream_pcm_handoff_heard_ts(STREAM *s, int heard_ts, int64_t now_ms,
 	return 1;
 }
 
-// Bridge only the uncalibrated 1x timestamp -> mixer-head handoff. Seed once
-// from a fresh publication, then use a fixed offset from the ledger's measured
+// Bridge the uncalibrated 1x clock to the mixer head. A fresh timestamp can
+// seed immediately; without one, require sustained advancing head observations
+// before preserving the published fallback phase. Use a fixed offset from the
 // head position. A stalled counter must stall this clock too. This is not a
 // measured sink latency and must never qualify stream_atempo_presentation().
 static int _stream_pcm_head_bridge(STREAM *s, int raw_ts, UINT64 frames, int rate,
@@ -261,11 +270,15 @@ static int _stream_pcm_head_bridge(STREAM *s, int raw_ts, UINT64 frames, int rat
 		raw_ts == STREAM_NO_PTS_VALUE || requested_speed < 0.999f || requested_speed > 1.001f ||
 		!_stream_pcm_clock_ref_matches(s, timeline) ) {
 		s->pcm_head_bridge_active = 0;
+		s->pcm_head_bridge_estimated = 0;
+		s->pcm_head_bridge_samples = 0;
 		goto out;
 	}
 	if( s->pcm_head_bridge_active ) {
 		if( frames < s->pcm_head_bridge_last_frames || rate != s->pcm_head_bridge_rate ) {
 			s->pcm_head_bridge_active = 0;
+			s->pcm_head_bridge_estimated = 0;
+			s->pcm_head_bridge_samples = 0;
 			// Require a new timestamp publication after a counter discontinuity.
 			// Reusing the still-fresh old reference would immediately re-arm it.
 			s->pcm_clock_ref_source = 0;
@@ -273,8 +286,35 @@ static int _stream_pcm_head_bridge(STREAM *s, int raw_ts, UINT64 frames, int rat
 		}
 	} else {
 		int64_t age = now_ms - s->pcm_clock_ref_wall_ms;
-		if( s->pcm_clock_ref_source != AT_PRESENTED_FRAMES_SRC_TIMESTAMP || age < 0 || age > 100 )
+		if( age < 0 || age > 100 ) {
+			s->pcm_head_bridge_samples = 0;
 			goto out;
+		}
+		int estimated = s->pcm_clock_ref_source != AT_PRESENTED_FRAMES_SRC_TIMESTAMP;
+		if( estimated ) {
+			// Some HALs return a frozen timestamp counter after flush while the
+			// mixer head advances normally. Do not depend on timestamp success
+			// to qualify *continuity*, or treat it as measured route latency.
+			// Match the existing 1.5s startup grace, require distinct progress,
+			// and discard a candidate on a stall, counter/rate reset or wall jump.
+			if( !s->pcm_head_bridge_samples || rate != s->pcm_head_bridge_rate ||
+				frames < s->pcm_head_bridge_last_frames ||
+				now_ms < s->pcm_head_bridge_advance_ms ||
+				now_ms - s->pcm_head_bridge_advance_ms > 250 ) {
+				s->pcm_head_bridge_samples = 1;
+				s->pcm_head_bridge_start_ms = now_ms;
+				s->pcm_head_bridge_advance_ms = now_ms;
+			} else if( frames > s->pcm_head_bridge_last_frames ) {
+				if( s->pcm_head_bridge_samples < 3 )
+					s->pcm_head_bridge_samples++;
+				s->pcm_head_bridge_advance_ms = now_ms;
+			}
+			s->pcm_head_bridge_last_frames = frames;
+			s->pcm_head_bridge_rate = rate;
+			if( s->pcm_head_bridge_samples < 3 ||
+				now_ms - s->pcm_head_bridge_start_ms < 1500 )
+				goto out;
+		}
 		int64_t projected = (int64_t)s->pcm_clock_ref_ts + age;
 		// A DAC frontier cannot be ahead of the mixer head. Do not manufacture
 		// output when the two observations cannot describe the same queue.
@@ -283,6 +323,8 @@ static int _stream_pcm_head_bridge(STREAM *s, int raw_ts, UINT64 frames, int rat
 		s->pcm_head_bridge_offset_ms = projected - raw_ts;
 		s->pcm_head_bridge_rate = rate;
 		s->pcm_head_bridge_active = 1;
+		s->pcm_head_bridge_estimated = estimated;
+		s->pcm_head_bridge_samples = 0;
 		armed = 1;
 	}
 	int64_t result = (int64_t)raw_ts + s->pcm_head_bridge_offset_ms;
@@ -294,8 +336,8 @@ static int _stream_pcm_head_bridge(STREAM *s, int raw_ts, UINT64 frames, int rat
 out:
 	pthread_mutex_unlock(&pcm_clock_mutex);
 	if( armed && applied )
-		DBG serprintf("at_ledger: provisional head handoff offset_ms=%lld rate=%d seek_epoch=%d\n",
-			(long long)*heard_ts - raw_ts, rate, s->seek_epoch);
+		DBG serprintf("at_ledger: provisional head handoff offset_ms=%lld rate=%d seek_epoch=%d estimated=%d\n",
+			(long long)*heard_ts - raw_ts, rate, s->seek_epoch, s->pcm_head_bridge_estimated);
 	return applied;
 }
 
@@ -1195,6 +1237,8 @@ static int _stream_sync_restart_locked( STREAM *s, int reset_compressed_ledger,
 	pthread_mutex_lock(&pcm_clock_mutex);
 	s->pcm_clock_ref_valid = 0;
 	s->pcm_head_bridge_active = 0;
+	s->pcm_head_bridge_estimated = 0;
+	s->pcm_head_bridge_samples = 0;
 	s->pcm_written_valid = 0;
 	s->pcm_presented_valid = 0;
 	s->pcm_written_version++;
@@ -1661,7 +1705,16 @@ static int _stream_atempo_presented_frames(STREAM *s, UINT64 *frames, int *rate,
 	// normally polled every two seconds. Alternating them with a latency-adjusted
 	// playhead can jump the heard clock by the entire calibration at resume.
 	// Commits and heard-time queries must make the same source choice.
-	int prefer_fresh = s->atempo_ledger_lat_valid ? 2 : 1;
+	// A continuity-only bridge has no independently measured latency. Keep
+	// its source fixed too, rather than jumping to a briefly returning DAC
+	// timestamp. Pending speed commits invalidate this choice and still need
+	// fresh measured evidence in stream_atempo_presentation().
+	timeline_state_t timeline = timeline_snapshot();
+	pthread_mutex_lock(&pcm_clock_mutex);
+	int provisional_head = s->pcm_head_bridge_active && s->pcm_head_bridge_estimated &&
+		_stream_pcm_clock_ref_matches(s, timeline);
+	pthread_mutex_unlock(&pcm_clock_mutex);
+	int prefer_fresh = (s->atempo_ledger_lat_valid || provisional_head) ? 2 : 1;
 	return audio_interface_get_presented_frames(s->audio_ctx, frames, rate,
 		source, age, prefer_fresh);
 }

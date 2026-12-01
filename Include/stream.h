@@ -1116,6 +1116,10 @@ typedef struct STREAM {
 	// Provisional timestamp-to-head continuity only; never calibration evidence.
 	// Protected by the same short-held PCM lock, including renderer queries.
 	int		pcm_head_bridge_active;
+	int		pcm_head_bridge_estimated; // continuity only; never speed-commit evidence
+	int		pcm_head_bridge_samples;
+	int64_t		pcm_head_bridge_start_ms;
+	int64_t		pcm_head_bridge_advance_ms;
 	int		pcm_head_bridge_rate;
 	UINT64		pcm_head_bridge_last_frames;
 	int64_t		pcm_head_bridge_offset_ms;

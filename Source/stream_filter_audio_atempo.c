@@ -380,9 +380,15 @@ static int atempo_update_speed(struct ctx *ctx, float speed)
 		ctx->fifo ? av_audio_fifo_size(ctx->fifo) : -1,
 		(ctx->fifo && ctx->sample_rate > 0) ? (av_audio_fifo_size(ctx->fifo) * 1000) / ctx->sample_rate : -1,
 		ctx->last_input_samples, ctx->last_target_samples, ctx->last_output_samples);
+	// The tempo command can deliver a partial old-speed frame. Include it
+	// in the FIFO before publishing or logging the new-speed boundary.
+	if (atempo_collect_output(ctx) < 0)
+		return -1;
+	if (atempo_publish_speed(ctx, speed) < 0)
+		return -1;
 	{
 		int fifo_samples = ctx->fifo ? av_audio_fifo_size(ctx->fifo) : 0;
-		UINT64 boundary_out = ctx->total_output_samples + (UINT64)fifo_samples;
+		UINT64 boundary_out = ctx->commits[ctx->commit_count - 1].boundary;
 		ctx->tempo_change_seq++;
 		ctx->post_tempo_marker_pending = 1;
 		DBGA serprintf("atempo_ckpt_request: seq=%d prev=%.3f new=%.3f out_total=%llu fifo_samples=%d boundary_out=%llu rate=%d\n",
@@ -390,10 +396,6 @@ static int atempo_update_speed(struct ctx *ctx, float speed)
 			(unsigned long long)ctx->total_output_samples, fifo_samples,
 			(unsigned long long)boundary_out, ctx->sample_rate);
 	}
-	if (atempo_collect_output(ctx) < 0)
-		return -1;
-	if (atempo_publish_speed(ctx, speed) < 0)
-		return -1;
 	ctx->current_speed = speed;
 
 	// Reset the wrapper diagnostics on every tempo change and let the normal

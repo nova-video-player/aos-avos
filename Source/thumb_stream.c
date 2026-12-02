@@ -172,6 +172,7 @@ static STREAM_SINK_VIDEO *_thumb_sink_new( thumb_stream_t *priv )
         sink->get       = _get;
 	sink->get_frame = _get_frame;
         sink->flush     = _flush;
+        sink->end       = _dummy;
         sink->syncable  = _dummy;
         sink->get_time  = _dummy;
 	sink->allocates_frames = 1;

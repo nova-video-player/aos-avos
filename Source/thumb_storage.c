@@ -161,6 +161,7 @@ static STREAM_SINK_VIDEO *_thumb_sink_new( void )
         sink->put       = _put_thumb;
         sink->get       = _get_thumb;
         sink->flush     = _dummy;
+        sink->end       = _dummy;
         sink->syncable  = _dummy;
         sink->get_time  = _dummy;
 

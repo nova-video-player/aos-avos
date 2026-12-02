@@ -4092,7 +4092,7 @@ DBGS serprintf("cannot_loop\r\n");
 					s->stop( s );
 				}
 				// signal end to video sink
-				if( s->video_sink) {
+				if( s->video_sink && s->video_sink->end ) {
 					s->video_sink->end( s->video_sink );
 				}
 

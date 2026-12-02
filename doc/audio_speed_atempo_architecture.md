@@ -74,9 +74,10 @@ Both Option A and Option B depend on the local FFmpeg patch
 `native/ffmpeg-android-builder/atempo.patch`, which exposes atempo's internal
 WSOLA state and the published output media frontier. With an older patch that
 lacks the v2 accessor, production mapping uses `ns_in - ring` as an estimate.
-The edited source lives in `ext/ffmpeg/libavfilter/af_atempo.c`; regenerate the
-patch from that tree and rebuild the FFmpeg libraries before deploying these
-changes. The AVOS build alone uses the existing prebuilt FFmpeg libraries.
+The Android builder applies the patch to
+`native/ffmpeg-android-builder/ffmpeg/libavfilter/af_atempo.c`. Changes to the
+patch require rebuilding the FFmpeg libraries. The AVOS build alone uses the
+existing prebuilt FFmpeg libraries.
 With stock FFmpeg, the wrapper
 reports missing media state as a map/audit miss, retaining output positions
 without manufacturing zero-span media. Its final 1:1 fallback is an estimate,
@@ -791,7 +792,7 @@ Runtime command failure does not rebuild and discard a live graph.
 - `Source/audio_interface.c` - Atempo flag setter/getter
 - `Source/audio_interface_audiotrack_java.c` - Skip buffer scaling/PlaybackParams, expose presented/written frames
 - `codecs.mk` - Added to build system
-- `ext/ffmpeg/libavfilter/af_atempo.c` - Source for the local FFmpeg patch, including published media state and command-boundary output delivery
+- `native/ffmpeg-android-builder/ffmpeg/libavfilter/af_atempo.c` - Patched FFmpeg source, including published media state and command-boundary output delivery
 
 ## Debugging
 

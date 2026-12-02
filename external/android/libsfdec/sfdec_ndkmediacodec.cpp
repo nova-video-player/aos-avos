@@ -91,7 +91,7 @@ struct sfdec_mediacodec
 struct sfbuf
 {
     size_t index;
-    bool released;
+    bool release_attempted;
     int64_t timestamp_us;
 };
 
@@ -514,7 +514,7 @@ static int sfdec_read(sfdec_priv_t *sfdec, int64_t seek, sfdec_read_out_t *read_
                 return -1;
             }
             sfbuf->index = index;
-            sfbuf->released = false;
+            sfbuf->release_attempted = false;
             sfbuf->timestamp_us = info.presentationTimeUs;
             read_out->flag |= SFDEC_READ_BUF;
             read_out->buf.sfbuf = sfbuf;
@@ -565,6 +565,9 @@ static int sfdec_buf_render(sfdec_priv_t *sfdec, sfbuf_t *sfbuf, int render, int
 			sfdec, sfdec ? sfdec->mCodec : NULL, sfbuf);
 		return -1;
 	}
+    CHECK(!sfbuf->release_attempted);
+    // A failed release leaves ownership uncertain. Cleanup must not retry this index.
+    sfbuf->release_attempted = true;
     if( render ) {
         int64_t now_ns = get_monotonic_ns();
         DBG LOG("sfdec_render: index=%zu ts_us=%lld render=%d asap=%d render_ts_ns=%lld start_off_ns=%lld start_mono_ns=%lld last_off_ns=%lld last_mono_ns=%lld now_ns=%lld reset_age_ms=%lld",
@@ -614,7 +617,7 @@ static int sfdec_buf_render(sfdec_priv_t *sfdec, sfbuf_t *sfbuf, int render, int
 
             {
                 struct timespec now;
-                int ret = clock_gettime(CLOCK_MONOTONIC, &now);
+                clock_gettime(CLOCK_MONOTONIC, &now);
                 now_ts = now.tv_sec * 1000000000LL + now.tv_nsec;
             }
 
@@ -645,7 +648,6 @@ static int sfdec_buf_render(sfdec_priv_t *sfdec, sfbuf_t *sfbuf, int render, int
                     DBG LOG("Dropping frame: %lld ns late", (long long)(-delta));
                     err = AMediaCodec_releaseOutputBuffer(sfdec->mCodec, sfbuf->index, false);
                     CHECK_STATUS(err);
-                    sfbuf->released = true;
                     return 0;
                 } else if (delta < -LATE_THRESHOLD_NS) {
                     sfdec->n_late++;
@@ -689,14 +691,13 @@ static int sfdec_buf_render(sfdec_priv_t *sfdec, sfbuf_t *sfbuf, int render, int
         DBG LOG("sfdec_render_release: mode=drop index=%zu", sfbuf ? sfbuf->index : (size_t)-1);
     }
     CHECK_STATUS(err);
-    sfbuf->released = true;
     return 0;
 }
 
 static int sfdec_buf_release(sfdec_priv_t *sfdec, sfbuf_t *sfbuf)
 {
     media_status_t err = AMEDIA_OK;
-    if (!sfbuf->released)
+    if (!sfbuf->release_attempted)
         err = AMediaCodec_releaseOutputBuffer(sfdec->mCodec, sfbuf->index, false);
     free(sfbuf);
         

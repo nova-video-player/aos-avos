@@ -67,7 +67,7 @@ int main(void) {
         stream = (root / 'Source/stream.c').read_text()
         header = (root / 'Include/stream.h').read_text()
         helper = sync[sync.index('static pthread_mutex_t audiotrack_epoch_mutex'):
-                      sync.index('static int _stream_get_heard_audio_ts_internal')]
+                      sync.index('static int _stream_pcm_written_clock_eligible(STREAM *s)\n{')]
         fields = sorted(set(re.findall(r's->(at_speed_epoch_\w+)', helper)))
         declarations = '\n'.join(re.search(
             rf'^\s*(?:unsigned int|\w+)\s+{name}\s*;', header, re.MULTILINE)[0] for name in fields)

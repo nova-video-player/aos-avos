@@ -385,6 +385,7 @@ int stream_sync_anchor_adjust_sink( STREAM *s, int delta )
 // Simple audio-lead gate threshold (Phase 1B baseline).
 // Phase 4 hysteresis constants removed in Commit C.
 #define STREAM_PCM_AUDIO_LEAD_GATE_MS        200
+#define STREAM_ATEMPO_REFILL_RESERVE_MS       40
 // Mode2 heard interpolator: max lead over the submitted frontier heard point.
 // Between accepted write batches the buffer drains while playback continues, so
 // the physical presentation position legitimately runs ahead of
@@ -2191,9 +2192,27 @@ static int _stream_pcm_written_heard(STREAM *s, int fallback, int timestamp_allo
 	return result;
 }
 
-static int _stream_get_heard_audio_ts_internal( STREAM *s, int fallback_ts,
-	int renderer_locked, int *pcm_latency_us, int *pcm_source )
+// A direct mixer read and the accepted output ledger share an output-frame
+// origin. An empty queue is valid at the exact end of the last ledger block.
+static int _stream_atempo_queue_low(STREAM *s, float speed, UINT64 head, int rate,
+	int source, int age, int state)
 {
+	if( !s->audio_filter_atempo || s->atempo_commit_count || s->atempo_ledger_lat_valid ||
+		source != AT_PRESENTED_FRAMES_SRC_PLAYHEAD || age != 0 || rate <= 0 ||
+		s->video_speed_den <= 0 || s->video_speed_num == s->video_speed_den ||
+		fabsf(speed - (float)s->video_speed_num / s->video_speed_den) >= 0.001f )
+		return 0;
+	UINT64 written = s->atempo_ledger_output_frames;
+	if( head > written || (state != 0 && head != written) )
+		return 0;
+	return written - head <= (UINT64)rate * STREAM_ATEMPO_REFILL_RESERVE_MS / 1000;
+}
+
+static int _stream_get_heard_audio_ts_internal( STREAM *s, int fallback_ts,
+	int renderer_locked, int *pcm_latency_us, int *pcm_source, int *low_mixer_queue )
+{
+	if( low_mixer_queue )
+		*low_mixer_queue = 0;
 	if( pcm_source )
 		*pcm_source = 0;
 	if( pcm_latency_us )
@@ -2593,6 +2612,11 @@ static int _stream_get_heard_audio_ts_internal( STREAM *s, int fallback_ts,
 				}
 			}
 
+			if( low_mixer_queue && !ledger_applied ) {
+				*low_mixer_queue = _stream_atempo_queue_low(s, cur_speed, playhead,
+					playhead_rate, playhead_src, playhead_age, raw.state);
+			}
+
 			if( ledger_applied ) {
 				heard_ts = eff_heard;
 				if( pcm_source && raw.state == 0 )
@@ -2636,9 +2660,9 @@ static int _stream_get_heard_audio_ts_internal( STREAM *s, int fallback_ts,
 	return heard_ts;
 }
 
-static int _stream_get_heard_audio_ts_calibrated( STREAM *s, int fallback_ts, int *pcm_latency_us, int *pcm_source )
+static int _stream_get_heard_audio_ts_calibrated( STREAM *s, int fallback_ts, int *pcm_latency_us, int *pcm_source, int *low_mixer_queue )
 {
-	int heard_ts = _stream_get_heard_audio_ts_internal( s, fallback_ts, 0, pcm_latency_us, pcm_source );
+	int heard_ts = _stream_get_heard_audio_ts_internal( s, fallback_ts, 0, pcm_latency_us, pcm_source, low_mixer_queue );
 	// Consume only the observer's cached sample. This keeps JNI off the
 	// scheduler thread and lets shadow diagnostics continue while the compressed
 	// writer is idle or paused.
@@ -2648,7 +2672,7 @@ static int _stream_get_heard_audio_ts_calibrated( STREAM *s, int fallback_ts, in
 
 int stream_get_heard_audio_ts( STREAM *s, int fallback_ts )
 {
-	return _stream_get_heard_audio_ts_calibrated(s, fallback_ts, NULL, NULL);
+	return _stream_get_heard_audio_ts_calibrated(s, fallback_ts, NULL, NULL, NULL);
 }
 
 int stream_get_heard_audio_ts_renderer_locked( STREAM *s, int fallback_ts )
@@ -2660,7 +2684,7 @@ int stream_get_heard_audio_ts_renderer_locked( STREAM *s, int fallback_ts )
 	 * would invert the video producer's video_sink_mutex -> scheduler-mutex
 	 * order and can deadlock after a seek.
 	 */
-	int heard_ts = _stream_get_heard_audio_ts_internal( s, fallback_ts, 1, NULL, NULL );
+	int heard_ts = _stream_get_heard_audio_ts_internal( s, fallback_ts, 1, NULL, NULL, NULL );
 	stream_sync_compressed_shadow_observe( s );
 	return heard_ts;
 }
@@ -3145,11 +3169,18 @@ int stream_sync_pcm_audio_lead_gate( STREAM *s, int ac3_recoding )
 	if( passthrough_mode >= 1 ) {
 		return 0;
 	}
-	int heard_ts = stream_get_heard_audio_ts( s, s->audio_time );
+	int low_mixer_queue = 0;
+	int heard_ts = _stream_get_heard_audio_ts_calibrated(s, s->audio_time, NULL, NULL, &low_mixer_queue);
 	if( heard_ts == STREAM_NO_PTS_VALUE ) {
 		return 0;
 	}
 	int gate_ms = STREAM_PCM_AUDIO_LEAD_GATE_MS;
+	// Allow one small refill margin while video catches up. A stalled video
+	// producer still stops audio at the outer lead bound.
+	if( low_mixer_queue && !s->audio_start_pending && !s->audio_resume_pending &&
+		!s->paused && !s->paused_internal && !s->seek_paused && !s->audio_reconfiguring &&
+		!s->play_n_audio_frames && !s->av_delay && !stream_dbg_delay )
+		gate_ms += STREAM_ATEMPO_REFILL_RESERVE_MS;
 	int user_av_delay = s->av_delay + stream_dbg_delay;
 	if( user_av_delay < 0 ) {
 		// The lead gate prevents producer runaway; it is not the realizer for
@@ -3414,7 +3445,7 @@ int stream_sync_audio( STREAM *s, int audio_time )
 			if( pcm_startup_request_correction && pcm_startup_ledger_clock &&
 				clock_gettime(CLOCK_MONOTONIC, &pcm_sample_wall) == 0 )
 				pcm_sample_ns = (INT64)pcm_sample_wall.tv_sec * 1000000000LL + pcm_sample_wall.tv_nsec;
-			int anchor_ts = _stream_get_heard_audio_ts_calibrated(s, audio_time, &pcm_latency_us, &pcm_source);
+			int anchor_ts = _stream_get_heard_audio_ts_calibrated(s, audio_time, &pcm_latency_us, &pcm_source, NULL);
 			float pcm_speed = audio_interface_get_audio_speed();
 			int pcm_raw_ts = !passthrough_mode && !libavos_get_ac3_recoding_enabled() &&
 				audio_interface_is_audio_speed_enabled() && audio_interface_is_using_atempo() &&

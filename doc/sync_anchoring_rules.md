@@ -193,12 +193,16 @@ new sink anchor. There is no separate timed seek-convergence state machine.
 
 ### PCM audio lead gate
 
-`stream_sync_pcm_audio_lead_gate()` holds an audio write whenever `heard_ts`
-leads `sync_v_time` by more than 200ms. The gate is stateless: it has no streak,
-hysteresis, or forced-expiry counter. Positive user A/V delay is included in
-the permitted lead; negative delay is realized separately as an audio hold.
+`stream_sync_pcm_audio_lead_gate()` normally holds a PCM write when `heard_ts`
+leads `sync_v_time` by more than 200ms. Positive user A/V delay increases the
+permitted lead. Negative delay is applied separately as an audio hold.
 
-Applies only to PCM (not passthrough), and not during passthrough bursts.
+During settled non-1x FFmpeg atempo playback with zero manual delay, the gate
+permits up to 240ms of lead if heard time uses the fallback clock and a fresh
+mixer-head reading shows at most 40ms of PCM queued on an uncalibrated output.
+The gate checks the queue on each decision. Startup, resume, seek and speed
+transitions retain the ordinary threshold. Passthrough and AC3 recoding have
+their own pacing.
 
 ### PCM delay memory
 

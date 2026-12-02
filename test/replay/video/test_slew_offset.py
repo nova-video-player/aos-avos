@@ -451,6 +451,7 @@ int main(void) {
     EXCLUDE(s,av_delay,50); EXCLUDE(s,manual_audio_hold_pending_ms,20);
     EXCLUDE(s,manual_audio_delay_applied_ms,20); EXCLUDE(s,audio_lifecycle_generation,8);
     EXCLUDE(s,seek_epoch,10);
+    EXCLUDE(s,atempo_commit_count,2);
     EXCLUDE(fast,pcm_resume_slew,1); EXCLUDE(fast,pcm_seek_startup_slew,1);
     EXCLUDE(fast,mode1_resume_slew,1); EXCLUDE(fast,mode2_dynamic_slew,1);
     EXCLUDE(fast,pause_armed,1); EXCLUDE(fast,pcm_resume_pending,1);

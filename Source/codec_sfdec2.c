@@ -656,7 +656,7 @@ static int pcm_drift_fast_eligible_l(priv_t *p, STREAM *s, int passthrough, int 
 {
 	if (!s || passthrough || !s->put_time_mode || !s->audio || !s->audio->valid ||
 		s->audio_time < 0 || s->paused || s->paused_internal || s->seek_paused ||
-		s->audio_reconfiguring || s->audio_start_pending || s->audio_resume_pending ||
+		s->audio_reconfiguring || s->audio_start_pending || s->audio_resume_pending || s->atempo_commit_count ||
 		s->play_n_video_frames || s->av_delay || s->manual_audio_hold_pending_ms ||
 		s->manual_audio_delay_applied_ms || p->effective_av_delay_ms ||
 		p->pause_armed || p->pcm_resume_pending || p->pcm_resume_calibration_active ||
@@ -683,7 +683,7 @@ static int pcm_drift_fast_eligible_l(priv_t *p, STREAM *s, int passthrough, int 
 	// A qualified startup pair can own recovery without pretending that this
 	// anchor has already played healthily. Retargeting or any generation change
 	// permanently ends that permission; the ordinary slew remains unchanged.
-	if (p->pcm_startup_fast_owned && (!timeline_matches || s->atempo_commit_count ||
+	if (p->pcm_startup_fast_owned && (!timeline_matches ||
 		epoch != p->pcm_startup_fast_epoch ||
 		s->audio_speed_diag_epoch != p->pcm_startup_fast_speed_epoch ||
 		s->audio_lifecycle_generation != p->pcm_startup_fast_audio_generation ||
@@ -1915,18 +1915,21 @@ static int videosink_put_time( STREAM_SINK_VIDEO *sink, int time )
 	// Lifecycle recovery, manual delay and speed-boundary cadence own their
 	// anchors. Only qualify an otherwise idle PCM anchor, then reuse the
 	// existing once-per-frame bounded startup slew without a hard reanchor.
+	// Requested and committed speeds may match during a rapid round trip
+	// while the sink still holds samples from an intermediate tempo.
+	int drift_speed_settled = s && !speed_changed && !s->atempo_commit_count &&
+		fabsf(requested_speed - current_speed) < 0.001f;
 	int pcm_drift_context_eligible = !passthrough_mode && s && s->put_time_mode &&
 		s->audio && s->audio->valid && s->audio_time >= 0 && time >= 0 &&
 		!s->paused && !s->paused_internal && !s->seek_paused &&
 		!s->audio_reconfiguring && !s->audio_start_pending &&
 		!s->audio_resume_pending && s->play_n_video_frames == 0 &&
 		!s->av_delay && !manual_hold_ms && !s->manual_audio_delay_applied_ms &&
-		!speed_changed && !epoch_changed && !resume_started && !pcm_resume &&
+		drift_speed_settled && !epoch_changed && !resume_started && !pcm_resume &&
 		!in_grace && !allow_reanchor && !p->pause_armed && !p->pcm_resume_pending &&
 		!p->pcm_resume_calibration_active && !p->pending_reanchor &&
 		!p->pending_seek_reanchor && !p->at_clock_handoff_pending &&
 		p->render_offset_ns != -1 && p->render_offset_from_audio &&
-		fabsf(requested_speed - current_speed) < 0.001f &&
 		p->speed_cadence.correction_ns == 0;
 	int pcm_drift_eligible = pcm_drift_context_eligible && !p->slew_active;
 	int pcm_history_slew = p->slew_active && p->pcm_startup_slew &&
@@ -1942,16 +1945,17 @@ static int videosink_put_time( STREAM_SINK_VIDEO *sink, int time )
 	// At a settled software tempo the ledger TS already scales media time to
 	// wall time. Seek, rate transitions and calibrated output keep their policies.
 	int fractional_atempo = pcm_drift_context_eligible && fabsf(current_speed - 1.0f) >= 0.001f &&
-		s->audio_filter_atempo && s->atempo_ledger_active && !s->atempo_ledger_lat_valid && !s->atempo_commit_count &&
+		s->audio_filter_atempo && s->atempo_ledger_active && !s->atempo_ledger_lat_valid &&
 		audio_interface_is_audio_speed_enabled() && audio_interface_is_using_atempo();
-	int fractional_slew = pcm_history_slew && p->pcm_drift_history.fractional_slew &&
-		p->render_offset_ns == p->pcm_drift_history.offset_ns;
+	int owned_slew = pcm_history_slew && p->render_offset_ns == p->pcm_drift_history.offset_ns;
+	int fractional_slew = owned_slew && p->pcm_drift_history.fractional_slew;
 	int accumulated_drift = pcm_drift_history_observe(&p->pcm_drift_history,
 		pcm_drift_context_eligible && (!p->slew_active || pcm_history_slew) &&
 			(fabsf(current_speed - 1.0f) < 0.001f || fractional_atempo), fractional_atempo, pcm_history_slew,
 		drift_now_ns, time, p->render_offset_ns, s ? s->seek_epoch : 0,
 		s ? s->audio_lifecycle_generation : 0, drift_threshold_ms, &drift_target_ns, &drift_event);
-	if (fractional_slew && (!fractional_atempo || !p->pcm_drift_history.recovery_owned)) {
+	if ((owned_slew && !drift_speed_settled) ||
+		(fractional_slew && (!fractional_atempo || !p->pcm_drift_history.recovery_owned))) {
 		// A speed or clock handoff owns future deadlines. Keep the offset
 		// already applied, and retire only this observer's outstanding target.
 		p->target_offset_ns = p->render_offset_ns;

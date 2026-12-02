@@ -16,7 +16,7 @@ class PcmDriftTest(unittest.TestCase):
         helper = block(source, 'static int pcm_drift_observe(')
         end = source.index('} pcm_drift_t;') + len('} pcm_drift_t;')
         state = source[source.rfind('typedef struct {', 0, end):end]
-        start = source.index('int pcm_drift_context_eligible =')
+        start = source.index('int drift_speed_settled =')
         end = source.index(';', source.index('int pcm_drift_eligible =', start)) + 1
         gate = source[start:end]
         fields = sorted(set(re.findall(r'p->(\w+)', gate)) - {'speed_cadence'})
@@ -33,7 +33,7 @@ typedef struct { int valid; } AUDIO;
 typedef struct {
     AUDIO *audio;
     int put_time_mode, audio_time, paused, paused_internal, audio_reconfiguring, seek_paused, audio_start_pending;
-    int audio_resume_pending, play_n_video_frames, av_delay, manual_audio_delay_applied_ms;
+    int audio_resume_pending, play_n_video_frames, av_delay, manual_audio_delay_applied_ms, atempo_commit_count;
 } STREAM;
 typedef struct {
     struct { INT64 correction_ns; } speed_cadence;
@@ -84,6 +84,12 @@ int main(void) {
     for(int mode=1;mode<=3;mode++) assert(!eligible(&p,&s,mode,0,1,1));
     assert(!eligible(&p,&s,0,1,1,1));
     assert(!eligible(&p,&s,0,0,1.6f,1.2f));
+    // A rapid round trip can leave queued speed boundaries even though the
+    // latest request already matches the published video timeline.
+    s.atempo_commit_count=2;
+    assert(!eligible(&p,&s,0,0,1,1));
+    assert(!eligible(&p,&s,0,0,1.2f,1.2f));
+    s.atempo_commit_count=0;
     s.paused=1; assert(!eligible(&p,&s,0,0,1,1)); s.paused=0;
     s.paused_internal=1; assert(!eligible(&p,&s,0,0,1,1)); s.paused_internal=0;
     s.audio_reconfiguring=1; assert(!eligible(&p,&s,0,0,1,1)); s.audio_reconfiguring=0;

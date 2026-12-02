@@ -439,6 +439,11 @@ requirements. Audio catching up after a stall can reverse the error. The rendere
 moves the deadline by at most 1ms per distinct frame. A speed or clock handoff
 retires the outstanding target and preserves the offset already applied.
 
+A rapid 1x → 1.05x → 1x request can leave intermediate-speed audio in the
+output queue even when the requested and committed speeds agree. While a tempo
+checkpoint is pending, the sink suspends drift detection, retires any outstanding
+accumulated-drift target and disables accelerated late-frame recovery.
+
 An accumulated-lag correction retains its healthy-clock witness through its own
 per-frame offset changes. Ownership requires the same target and offset; only
 ordinary PCM drift/startup slew can advance that witness. Qualification is

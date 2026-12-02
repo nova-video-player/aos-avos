@@ -412,8 +412,9 @@ int main(void) {
 
     def test_fractional_scope_and_clock_handoff(self):
         text = source('codec_sfdec2.c')
-        eligibility = text[text.index('int fractional_atempo ='):text.index('int fractional_slew =')]
-        cancel = extract(text, 'if (fractional_slew &&')
+        eligibility = text[text.index('int fractional_atempo ='):text.index('int owned_slew =')]
+        ownership = text[text.index('int owned_slew ='):text.index('int accumulated_drift =')]
+        cancel = extract(text, 'if ((owned_slew && !drift_speed_settled)')
         run_c(r'''
 #define CONFIG_SFDEC
 #include "global.h"
@@ -428,13 +429,13 @@ static int eligible(STREAM *s, float current_speed, int pcm_drift_context_eligib
     return fractional_atempo;
 }
 typedef struct {
-    struct { int recovery_owned; } pcm_drift_history;
+    struct { int recovery_owned, fractional_slew; INT64 offset_ns; } pcm_drift_history;
     INT64 render_offset_ns, target_offset_ns;
     int slew_active, pcm_startup_slew, render_generation;
 } sink_t;
-static int publish(sink_t *p, int fractional_slew, int fractional_atempo) {
-    int pcm_history_slew = 1;
-''' + cancel + r'''
+static int publish(sink_t *p, int pcm_history_slew, int fractional_atempo, int transition) {
+    int drift_speed_settled = !transition;
+''' + ownership + cancel + r'''
     return pcm_history_slew;
 }
 int main(void) {
@@ -442,21 +443,27 @@ int main(void) {
     STREAM s = {.audio_filter_atempo = &filter, .atempo_ledger_active = 1};
     assert(eligible(&s, 0.95f, 1));
     assert(!eligible(&s, 1.0f, 1) && !eligible(&s, 0.95f, 0));
-    s.atempo_commit_count = 1; assert(!eligible(&s, 0.95f, 1)); s.atempo_commit_count = 0;
     s.atempo_ledger_lat_valid = 1; assert(!eligible(&s, 0.95f, 1)); s.atempo_ledger_lat_valid = 0;
     enabled = 0; assert(!eligible(&s, 0.95f, 1)); enabled = 1;
     software = 0; assert(!eligible(&s, 0.95f, 1)); software = 1;
     s.audio_filter_atempo = NULL; assert(!eligible(&s, 0.95f, 1));
     for (int reason = 0; reason < 2; reason++) {
-        sink_t p = {.pcm_drift_history = {.recovery_owned = 1}, .render_offset_ns = 12000000,
+        sink_t p = {.pcm_drift_history = {.recovery_owned = 1, .fractional_slew = 1, .offset_ns = 12000000}, .render_offset_ns = 12000000,
             .target_offset_ns = 350000000, .slew_active = 1, .pcm_startup_slew = 1};
-        assert(publish(&p, 1, 1));
-        assert(publish(&p, 0, 0));  // An unrelated target retains its owner.
+        assert(publish(&p, 1, 1, 0));
+        publish(&p, 0, 0, 1);  // An unrelated target retains its owner.
+        assert(p.slew_active && p.render_generation == 0);
         p.pcm_drift_history.recovery_owned = reason;
-        assert(!publish(&p, 1, !reason));
+        assert(!publish(&p, 1, !reason, 0));
         assert(!p.slew_active && !p.pcm_startup_slew && p.render_generation == 1);
         assert(p.target_offset_ns == 12000000 && p.render_offset_ns == 12000000);
     }
+    // A correction armed at 1x also retires when a queued speed takes ownership.
+    sink_t p = {.pcm_drift_history = {.recovery_owned = 1, .offset_ns = 12000000},
+        .render_offset_ns = 12000000, .target_offset_ns = 350000000, .slew_active = 1};
+    assert(publish(&p, 1, 0, 0));
+    assert(!publish(&p, 1, 0, 1));
+    assert(!p.slew_active && p.target_offset_ns == 12000000 && p.render_generation == 1);
     return 0;
 }
 ''')

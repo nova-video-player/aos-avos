@@ -262,6 +262,7 @@ typedef struct {
 	int sampling_healthy;
 	int phase_rejected;
 	int recovery_owned;
+	int fractional_slew;
 	INT64 recovery_target_ns;
 } pcm_drift_history_t;
 
@@ -553,9 +554,9 @@ static INT64 pcm_drift_late_drop_step_ns(INT64 offset_ns, INT64 target_ns,
 
 // A series of small clock delays can bypass single-step recovery and leave the
 // upstream audio gate and the retained renderer deadlines permanently at odds.
-// Only recover lag that follows observed healthy 1x PCM on this same anchor;
+// Only recover lag that follows observed healthy PCM on this same anchor;
 // never infer a clock error from dropped frames or an existing route bias.
-static int pcm_drift_history_observe(pcm_drift_history_t *h, int eligible, int correcting,
+static int pcm_drift_history_observe(pcm_drift_history_t *h, int eligible, int fractional_atempo, int correcting,
 	INT64 now_ns, int heard_ms, INT64 offset_ns, int epoch,
 	unsigned int audio_generation, int threshold_ms, INT64 *target_ns, const char **event)
 {
@@ -601,9 +602,10 @@ static int pcm_drift_history_observe(pcm_drift_history_t *h, int eligible, int c
 	INT64 target = now_ns - (INT64)heard_ms * 1000000LL;
 	INT64 phase = target - offset_ns;
 	int healthy = llabs(phase) < (INT64)threshold_ms * 1000000LL;
-	// Limit this additional path to bounded positive lag. Clock advances and
-	// large discontinuities retain their existing recovery policy.
-	int phase_rejected = !healthy && (phase <= 0 || phase > 750000000LL);
+	// The atempo output clock can catch up after a stall. A qualified clock
+	// advance then needs the opposite correction to release the audio lead gate.
+	int phase_rejected = !healthy && (llabs(phase) > 750000000LL ||
+		(phase <= 0 && !fractional_atempo));
 	if (!healthy && (!h->healthy || phase_rejected)) {
 		if (!*event && (h->window.samples ||
 			(h->healthy && phase_rejected && !h->phase_rejected)))
@@ -1937,11 +1939,27 @@ static int videosink_put_time( STREAM_SINK_VIDEO *sink, int time )
 	INT64 drift_gap_ns = p->pcm_drift_history.last_ns ?
 		drift_now_ns - p->pcm_drift_history.last_ns : 0;
 	const char *drift_event;
+	// At a settled software tempo the ledger TS already scales media time to
+	// wall time. Seek, rate transitions and calibrated output keep their policies.
+	int fractional_atempo = pcm_drift_context_eligible && fabsf(current_speed - 1.0f) >= 0.001f &&
+		s->audio_filter_atempo && s->atempo_ledger_active && !s->atempo_ledger_lat_valid && !s->atempo_commit_count &&
+		audio_interface_is_audio_speed_enabled() && audio_interface_is_using_atempo();
+	int fractional_slew = pcm_history_slew && p->pcm_drift_history.fractional_slew &&
+		p->render_offset_ns == p->pcm_drift_history.offset_ns;
 	int accumulated_drift = pcm_drift_history_observe(&p->pcm_drift_history,
 		pcm_drift_context_eligible && (!p->slew_active || pcm_history_slew) &&
-			fabsf(current_speed - 1.0f) < 0.001f, pcm_history_slew,
+			(fabsf(current_speed - 1.0f) < 0.001f || fractional_atempo), fractional_atempo, pcm_history_slew,
 		drift_now_ns, time, p->render_offset_ns, s ? s->seek_epoch : 0,
 		s ? s->audio_lifecycle_generation : 0, drift_threshold_ms, &drift_target_ns, &drift_event);
+	if (fractional_slew && (!fractional_atempo || !p->pcm_drift_history.recovery_owned)) {
+		// A speed or clock handoff owns future deadlines. Keep the offset
+		// already applied, and retire only this observer's outstanding target.
+		p->target_offset_ns = p->render_offset_ns;
+		p->slew_active = 0;
+		p->pcm_startup_slew = 0;
+		pcm_history_slew = 0;
+		p->render_generation++;
+	}
 	if (drift_event) DBGSI {
 		int phase_valid = time >= 0 && p->render_offset_ns != -1 && p->render_offset_from_audio;
 		INT64 phase_ms = phase_valid ?
@@ -1953,13 +1971,15 @@ static int videosink_put_time( STREAM_SINK_VIDEO *sink, int time )
 			pcm_history_slew, s ? s->seek_epoch : 0,
 			s ? s->audio_lifecycle_generation : 0, pcm_drift_context_eligible, current_speed);
 	}
-	if (pcm_drift_observe(&p->pcm_drift, pcm_drift_eligible, diff,
+	int single_step_drift = pcm_drift_observe(&p->pcm_drift, pcm_drift_eligible, diff,
 		drift_now_ns, time, p->render_offset_ns, drift_threshold_ms,
-		MAX(350, frame_ms * 8), &drift_target_ns) || accumulated_drift) {
+		MAX(350, frame_ms * 8), &drift_target_ns);
+	if (single_step_drift || accumulated_drift) {
 		// A qualified single-step correction may win over the accumulated path.
-		// Follow its target too, but only if the same healthy 1x witness exists.
+		// Follow its target too, but only if the same healthy playback witness exists.
 		if (p->pcm_drift_history.healthy) {
 			p->pcm_drift_history.recovery_owned = 1;
+			p->pcm_drift_history.fractional_slew = fractional_atempo && !single_step_drift;
 			p->pcm_drift_history.recovery_target_ns = drift_target_ns;
 			p->pcm_drift_history.window.samples = 0;
 		}

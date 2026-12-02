@@ -37,7 +37,7 @@ static const char *event;
         run_c(self.helpers() + r'''
 static INT64 target;
 static int sample(pcm_drift_history_t *h,int wall,int phase) {
-    return pcm_drift_history_observe(h,1,0,(INT64)(10000+wall)*1000000,
+    return pcm_drift_history_observe(h,1,0,0,(INT64)(10000+wall)*1000000,
         10000+wall-phase,0,8,1,160,&target,&event);
 }
 static void learn(pcm_drift_history_t *h) {
@@ -79,7 +79,7 @@ int main(void) {
         if(kind==2) generation=2;
         if(kind==3) offset=1000000;
         if(kind==4) wall=1100;
-        assert(!pcm_drift_history_observe(&h,kind!=5,0,
+        assert(!pcm_drift_history_observe(&h,kind!=5,0,0,
             (INT64)(10000+wall)*1000000,heard,offset,epoch,generation,160,&target,&event));
         assert(event && !strcmp(event,resets[kind]));
         assert(!h.healthy);
@@ -110,7 +110,7 @@ int main(void) {
         run_c(self.helpers() + r'''
 static INT64 target;
 static int sample(pcm_drift_history_t *h,int wall,int phase) {
-    return pcm_drift_history_observe(h,1,0,(INT64)(10000+wall)*1000000,
+    return pcm_drift_history_observe(h,1,0,0,(INT64)(10000+wall)*1000000,
         10000+wall-phase,0,8,1,160,&target,&event);
 }
 int main(void) {
@@ -134,7 +134,7 @@ int main(void) {
         for(int t=resumed+50;t<resumed+2000;t+=50) assert(!sample(&h,t,300));
         assert(sample(&h,resumed+2000,300) && target==300000000LL);
         // Lifecycle reset still destroys the retained witness.
-        assert(!pcm_drift_history_observe(&h,0,0,0,0,0,8,1,160,&target,&event));
+        assert(!pcm_drift_history_observe(&h,0,0,0,0,0,0,8,1,160,&target,&event));
         assert(!h.healthy && !h.phase_rejected);
         for(int t=10000;t<=14000;t+=50) assert(!sample(&h,t,300));
     }
@@ -148,23 +148,23 @@ int main(void) {
     for(int gap=0;gap<2;gap++) {
         pcm_drift_history_t h={0}; INT64 target=0;
         for(int wall=10000;wall<=11200;wall+=50)
-            assert(!pcm_drift_history_observe(&h,1,0,(INT64)wall*1000000,
+            assert(!pcm_drift_history_observe(&h,1,0,0,(INT64)wall*1000000,
                 wall,0,8,1,160,&target,&event));
         assert(h.healthy);
-        assert(!pcm_drift_history_observe(&h,1,0,11250000000LL,
+        assert(!pcm_drift_history_observe(&h,1,0,0,11250000000LL,
             11500,0,8,1,160,&target,&event));
         assert(h.phase_rejected && !strcmp(event,"phase_out_of_range"));
         // A separate single-step recovery owns the correction. Qualification
         // is suspended, even when the first correcting observation has a gap.
         h.recovery_owned=1; h.recovery_target_ns=-250000000LL;
         int wall=gap?11600:11300;
-        assert(!pcm_drift_history_observe(&h,1,1,(INT64)wall*1000000,
+        assert(!pcm_drift_history_observe(&h,1,0,1,(INT64)wall*1000000,
             wall+250,0,8,1,160,&target,&event));
         assert(h.healthy && h.recovery_owned && !h.phase_rejected && !h.window.samples);
         if(gap) assert(event && !strcmp(event,"gap_window_reset"));
         else assert(!event);
         // Once qualification resumes, a still-invalid phase is reported anew.
-        assert(!pcm_drift_history_observe(&h,1,0,(INT64)(wall+50)*1000000,
+        assert(!pcm_drift_history_observe(&h,1,0,0,(INT64)(wall+50)*1000000,
             wall+300,0,8,1,160,&target,&event));
         assert(h.phase_rejected && event && !strcmp(event,"phase_out_of_range"));
     }
@@ -219,7 +219,7 @@ int main(void) {
     pcm_drift_history_t h={0}; INT64 target=0; int recovered=0;
     for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
         int wall=10000+rows[i][0];
-        if(pcm_drift_history_observe(&h,1,0,(INT64)wall*1000000,
+        if(pcm_drift_history_observe(&h,1,0,0,(INT64)wall*1000000,
             wall-rows[i][1],0,8,1,160,&target,&event)) {
             assert(rows[i][0]>10000);
             assert(target>350000000LL && target<600000000LL);
@@ -262,7 +262,7 @@ int main(void) {
         if(wall>=16000) phase+=MIN(300,(wall-16000)*3/5);
         int correcting=preserve && active && h.recovery_owned && h.recovery_target_ns==target;
         INT64 proposed=0;
-        if(pcm_drift_history_observe(&h,!active || correcting,correcting,
+        if(pcm_drift_history_observe(&h,!active || correcting,0,correcting,
             (INT64)(10000+wall)*1000000,10000+wall-phase,offset,14,1,160,&proposed,&event)) {
             assert(!active && wall-last_armed>=2000);
             target=proposed;
@@ -310,7 +310,7 @@ int main(void) {
         if(kind==6) heard=9700;
         if(kind==7) eligible=0;
         if(kind==8) now=9900000000LL;
-        assert(!pcm_drift_history_observe(&h,eligible,1,now,heard,offset,
+        assert(!pcm_drift_history_observe(&h,eligible,0,1,now,heard,offset,
             epoch,generation,160,&target,&event));
         if(kind==0 || kind==5) assert(h.healthy && h.recovery_owned && !h.window.samples);
         else assert(!h.healthy && !h.recovery_owned);
@@ -328,7 +328,7 @@ int main(void) {
         run_c(self.helpers() + r'''
 static INT64 target;
 static int sample(pcm_drift_history_t *h,int wall,int heard) {
-    return pcm_drift_history_observe(h,1,0,(INT64)(10000+wall)*1000000,
+    return pcm_drift_history_observe(h,1,0,0,(INT64)(10000+wall)*1000000,
         10000+heard,0,8,1,160,&target,&event);
 }
 int main(void) {
@@ -365,7 +365,7 @@ int main(void) {
         if(kind==2) offset=1000000;
         if(kind==3) heard=9999;
         if(kind==4) now=9900000000LL;
-        assert(!pcm_drift_history_observe(&h,1,0,now,heard,offset,
+        assert(!pcm_drift_history_observe(&h,1,0,0,now,heard,offset,
             epoch,generation,160,&target,&event));
         assert(!h.healthy && strcmp(event,"gap_window_reset"));
     }
@@ -373,11 +373,99 @@ int main(void) {
 }
 ''')
 
+    def test_fractional_atempo_clock_reverses_after_recovery(self):
+        # The Humax capture at 0.95x first qualified near +350 ms. Audio then
+        # caught up and the same original anchor measured about -350 ms.
+        follow = extract(source('codec_sfdec2.c'), 'static void pcm_drift_history_follow(')
+        run_c(self.helpers() + follow + r'''
+int main(void) {
+    for (int fractional = 0; fractional <= 1; fractional++) {
+        pcm_drift_history_t h = {0};
+        INT64 offset = 0, target = 0;
+        int corrections = 0;
+        for (int t = 0; t < 115000; t += 44) {
+            // Ramp gradually, apart from the observed rapid audio catch-up.
+            int phase = t < 3000 ? 0 : (t < 10000 ? (t - 3000) / 20 : 350);
+            if (t >= 54000)
+                phase = t < 55000 ? 350 - (t - 54000) * 7 / 10 : -350;
+            INT64 before = offset;
+            if (offset < target) offset += 1000000;
+            if (offset > target) offset -= 1000000;
+            pcm_drift_history_follow(&h, before, offset, target);
+            INT64 proposed = 0;
+            if (pcm_drift_history_observe(&h, 1, fractional, offset != target,
+                    (INT64)(10000+t)*1000000, 10000+t-phase, offset,
+                    14, 30, 168, &proposed, &event)) {
+                if (corrections == 0) assert(t >= 10000 && proposed > 300000000);
+                else assert(fractional && t >= 57000 && proposed == -350000000);
+                target = proposed;
+                h.recovery_owned = 1;
+                h.recovery_target_ns = target;
+                corrections++;
+            }
+        }
+        assert(corrections == 1 + fractional && offset == target);
+    }
+    return 0;
+}
+''')
+
+    def test_fractional_scope_and_clock_handoff(self):
+        text = source('codec_sfdec2.c')
+        eligibility = text[text.index('int fractional_atempo ='):text.index('int fractional_slew =')]
+        cancel = extract(text, 'if (fractional_slew &&')
+        run_c(r'''
+#define CONFIG_SFDEC
+#include "global.h"
+#include "stream.h"
+#include <assert.h>
+#include <math.h>
+static int enabled = 1, software = 1;
+int audio_interface_is_audio_speed_enabled(void) { return enabled; }
+int audio_interface_is_using_atempo(void) { return software; }
+static int eligible(STREAM *s, float current_speed, int pcm_drift_context_eligible) {
+''' + eligibility + r'''
+    return fractional_atempo;
+}
+typedef struct {
+    struct { int recovery_owned; } pcm_drift_history;
+    INT64 render_offset_ns, target_offset_ns;
+    int slew_active, pcm_startup_slew, render_generation;
+} sink_t;
+static int publish(sink_t *p, int fractional_slew, int fractional_atempo) {
+    int pcm_history_slew = 1;
+''' + cancel + r'''
+    return pcm_history_slew;
+}
+int main(void) {
+    STREAM_FILTER_AUDIO filter = {0};
+    STREAM s = {.audio_filter_atempo = &filter, .atempo_ledger_active = 1};
+    assert(eligible(&s, 0.95f, 1));
+    assert(!eligible(&s, 1.0f, 1) && !eligible(&s, 0.95f, 0));
+    s.atempo_commit_count = 1; assert(!eligible(&s, 0.95f, 1)); s.atempo_commit_count = 0;
+    s.atempo_ledger_lat_valid = 1; assert(!eligible(&s, 0.95f, 1)); s.atempo_ledger_lat_valid = 0;
+    enabled = 0; assert(!eligible(&s, 0.95f, 1)); enabled = 1;
+    software = 0; assert(!eligible(&s, 0.95f, 1)); software = 1;
+    s.audio_filter_atempo = NULL; assert(!eligible(&s, 0.95f, 1));
+    for (int reason = 0; reason < 2; reason++) {
+        sink_t p = {.pcm_drift_history = {.recovery_owned = 1}, .render_offset_ns = 12000000,
+            .target_offset_ns = 350000000, .slew_active = 1, .pcm_startup_slew = 1};
+        assert(publish(&p, 1, 1));
+        assert(publish(&p, 0, 0));  // An unrelated target retains its owner.
+        p.pcm_drift_history.recovery_owned = reason;
+        assert(!publish(&p, 1, !reason));
+        assert(!p.slew_active && !p.pcm_startup_slew && p.render_generation == 1);
+        assert(p.target_offset_ns == 12000000 && p.render_offset_ns == 12000000);
+    }
+    return 0;
+}
+''')
+
     def test_integration_scope(self):
         text = source('codec_sfdec2.c')
-        call = text[text.index('int accumulated_drift ='):text.index('\n\tif (pcm_drift_observe', text.index('int accumulated_drift ='))]
+        call = text[text.index('int accumulated_drift ='):text.index('int single_step_drift =', text.index('int accumulated_drift ='))]
         self.assertIn('pcm_drift_context_eligible && (!p->slew_active || pcm_history_slew)', call)
-        self.assertIn('fabsf(current_speed - 1.0f) < 0.001f, pcm_history_slew', call)
+        self.assertIn('(fabsf(current_speed - 1.0f) < 0.001f || fractional_atempo), fractional_atempo, pcm_history_slew', call)
         self.assertIn('s->audio_lifecycle_generation', call)
         self.assertIn('s->seek_epoch', call)
         self.assertIn('if (drift_event) DBGSI {', text)

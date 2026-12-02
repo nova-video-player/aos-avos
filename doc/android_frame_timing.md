@@ -431,9 +431,13 @@ the qualification window but retain previously established healthy history on
 the same anchor. No correction can qualify across that gap: fresh observations
 must still provide two uninterrupted stable seconds and 1600ms of audio
 progress. Clock regression, output/seek/anchor changes, pause and the existing
-lifecycle exclusions invalidate all evidence. The additional path is disabled at other speeds and uses
-the same 1ms-per-distinct-frame correction; it does not change drop thresholds or
-retained-resume, seek, speed-handoff and passthrough policies.
+lifecycle exclusions invalidate all evidence.
+
+At a settled non-1x FFmpeg atempo speed, an active output ledger without mixer
+latency calibration can qualify drift in either direction under the same evidence
+requirements. Audio catching up after a stall can reverse the error. The renderer
+moves the deadline by at most 1ms per distinct frame. A speed or clock handoff
+retires the outstanding target and preserves the offset already applied.
 
 An accumulated-lag correction retains its healthy-clock witness through its own
 per-frame offset changes. Ownership requires the same target and offset; only
@@ -452,7 +456,7 @@ ineligible for accumulated-lag recovery.
 
 Transient out-of-range phase also discards only the qualification window on an
 unchanged anchor. It does not erase the healthy witness; returning within the
-positive-lag bound still requires a fresh two-second window. Sustained residuals
+eligible phase range still requires a fresh two-second window. Sustained residuals
 above 750ms remain ineligible. Internal pause, audio reconfiguration and explicit
 decoder flush/seek resets clear the witness, as do the other lifecycle exclusions.
 The diagnostic marks unavailable anchor/time with `phase_valid=0` and a zero

@@ -2662,6 +2662,27 @@ static void metadata_tag_string(AVDictionary *dict, const char *key, char *dst, 
 	tag->valid = 1;
 }
 
+static const char *metadata_value_prefixed(AVDictionary *dict, const char *key)
+{
+	AVDictionaryEntry *entry = av_dict_get(dict, key, NULL, 0);
+	if (entry && entry->value[0]) return entry->value;
+	size_t key_len = strlen(key);
+	const AVDictionaryEntry *iter = NULL;
+	while ((iter = av_dict_iterate(dict, iter))) {
+		if (!strncmp(iter->key, key, key_len) && iter->key[key_len] == '-' && iter->value[0])
+			return iter->value;
+	}
+	return NULL;
+}
+
+static void metadata_tag_string_prefixed(AVDictionary *dict, const char *key, char *dst, size_t size, ID3_TAG *tag)
+{
+	const char *value = metadata_value_prefixed(dict, key);
+	if (!value) return;
+	snprintf(dst, size, "%s", value);
+	tag->valid = 1;
+}
+
 static int metadata_tag_number(AVDictionary *dict, const char *key, ID3_TAG *tag)
 {
 	AVDictionaryEntry *entry = av_dict_get(dict, key, NULL, 0);
@@ -2687,7 +2708,7 @@ static int metadata_extract_tags(AVFormatContext *fmt, ID3_TAG *tag, APIC *apic)
 	TAG("genre", genre);
 	TAG("date", year);
 	if (!tag->year[0]) TAG("year", year);
-	TAG("comment", comment);
+	metadata_tag_string_prefixed(fmt->metadata, "comment", tag->comment, sizeof(tag->comment), tag);
 	TAG("description", description);
 	TAG("compilation", compilation);
 	TAG("location", location);

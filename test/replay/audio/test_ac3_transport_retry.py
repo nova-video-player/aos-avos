@@ -57,12 +57,17 @@ typedef struct {
 typedef struct { int mode; } CTX;
 typedef struct STREAM STREAM;
 typedef struct { int (*get_passthrough)(STREAM *); void (*set_vol)(STREAM *); } SINK;
+enum { STREAM_AUDIO_OUTPUT_PCM = 1, STREAM_AUDIO_OUTPUT_COMPRESSED };
 struct STREAM {
     AUDIO_PROPERTIES props;
     CTX *audio_ctx;
     SINK *audio_sink;
-    int audio_sink_open, ac3_recode_iec_rejected;
+    int audio_sink_open, ac3_recode_iec_rejected, av_delay;
+    void (*message_cb)(STREAM *, int);
 };
+static int reported_output;
+static void report_output(STREAM *s, int output) { assert(s->audio_sink_open); reported_output=output; }
+static void stream_set_av_delay(STREAM *s, int delay) { s->av_delay=delay; }
 static int passthrough_on, recode, ac3_force_mode2, supports_iec = 1;
 static int fail_mode1, fail_mode2, fail_start, fail_set, calls, starts;
 static int attempts[4];
@@ -101,13 +106,14 @@ static int raw_frame(AUDIO_PROPERTIES *a, unsigned char *data, int size,
 int main(void) {
     CTX ctx = {1};
     SINK sink = {get_passthrough, set_vol};
-    STREAM s = {.audio_ctx=&ctx, .audio_sink=&sink,
+    STREAM s = {.audio_ctx=&ctx, .audio_sink=&sink, .message_cb=report_output, .av_delay=-100,
         .props={.format=WAVE_FORMAT_AC3,.channels=2,.samplesPerSec=48000,
             .bitsPerSample=16,.bytesPerFrame=4,.sourceChannels=6}};
     recode=1; passthrough_on=1; fail_mode1=1;
     assert(start(&s) == 0);
     assert(calls==2 && attempts[0]==1 && attempts[1]==2 && starts==1);
     assert(s.ac3_recode_iec_rejected && s.audio_sink_open && ctx.mode==2);
+    assert(reported_output==STREAM_AUDIO_OUTPUT_COMPRESSED && s.av_delay==0);
     // Lazy encoder setup, seek or track reconfiguration cannot reselect IEC.
     assert(stream_audio_select_ac3_passthrough_mode(&s,"reconfigure")==2);
     calls=starts=0;
@@ -143,9 +149,12 @@ int main(void) {
     recode=0;
     for (int mode=0;mode<=2;mode++) {
         ctx.mode=passthrough_on=mode; s.ac3_recode_iec_rejected=0;
+        reported_output=0; s.av_delay=-100;
         calls=starts=0;
         assert(start(&s)==(mode!=0));
         assert(calls==1 && !s.ac3_recode_iec_rejected);
+        assert(reported_output==(mode==0 ? STREAM_AUDIO_OUTPUT_PCM : 0));
+        assert(s.av_delay==-100);
     }
     // Recoding already using Mode 2 has only one creation attempt.
     recode=1; ctx.mode=passthrough_on=2; calls=starts=0;

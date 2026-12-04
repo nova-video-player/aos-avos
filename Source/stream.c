@@ -635,6 +635,7 @@ int stream_set_av_delay( STREAM *s, int av_delay )
 	if( av_delay < 0 && passthrough_mode ) {
 		serprintf("stream_set_av_delay: negative av_delay=%d is not supported with passthrough mode %d\n",
 			av_delay, passthrough_mode);
+		av_delay = 0;
 	}
 		
 	s->av_delay = av_delay;

@@ -90,6 +90,13 @@ serprintf("stream_sink_audio_start: cannot set params: fs %d  ch %d  bits %d\r\n
 
 	s->audio_sink_open = 1;
 	s->audio_sink->set_vol(s);
+	// Read back the successful configuration: AC3 recoding can retry another
+	// transport, and an unsupported track can reopen this sink as decoded PCM.
+	int compressed = audio_interface_get_passthrough(s->audio_ctx) > 0;
+	if( compressed && s->av_delay < 0 )
+		stream_set_av_delay(s, 0);
+	if( s->message_cb )
+		s->message_cb(s, compressed ? STREAM_AUDIO_OUTPUT_COMPRESSED : STREAM_AUDIO_OUTPUT_PCM);
 
 	return 0;
 }

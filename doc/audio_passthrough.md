@@ -395,10 +395,11 @@ to an audible value.
   clocks agree without physically delaying the audio the receiver hears. A real compressed-audio hold (IEC
   pause/null bursts, codec-specific silent frames, or an AudioTrack pause/gap)
   would be required and carries high AVR-mute / decoder-relock / drift risk.
-- **Guarding**: Nova's UI prevents selecting a negative passthrough delay (live
-  slider and remembered presets), so native code does not need to clamp it. If a
-  future path could bypass the UI, a defensive native clamp of `av_delay < 0` to
-  `0` for passthrough routes would be the place to add it.
+- The sink reports its output to the player after it starts successfully. On
+  compressed output, the picker caps **audio delay** at zero and AVOS clamps
+  negative internal `av_delay` to zero. A decoded PCM fallback restores both
+  directions and any positive audio delay requested for the session. Opening a
+  compressed track preserves the user's saved PCM preset.
 
 ## Edge Cases
 

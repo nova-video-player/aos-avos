@@ -174,6 +174,11 @@ static void stream_msg_cb(STREAM *s, STREAM_MESSAGE message)
 
 	DBG MPLOG("%d", message);
 	switch (message) {
+	case STREAM_AUDIO_OUTPUT_PCM:
+	case STREAM_AUDIO_OUTPUT_COMPRESSED:
+		avos_mp_sendevent(mp, MEDIA_INFO, MEDIA_INFO_AUDIO_OUTPUT_COMPRESSED,
+			message == STREAM_AUDIO_OUTPUT_COMPRESSED);
+		break;
 	case STREAM_VIDEO_PROPS_CHANGED:
 		vp = &video->s->av.video[0];
 		if (video->aspect_n != vp->aspect_n || video->aspect_d != vp->aspect_d) {

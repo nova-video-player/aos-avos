@@ -598,9 +598,9 @@ static int sfdec_buf_render(sfdec_priv_t *sfdec, sfbuf_t *sfbuf, int render, int
             int64_t timestamp_ns = sfbuf->timestamp_us * 1000LL;
             DBG LOG("Received og timestamp %lld us", (long long)sfbuf->timestamp_us);
             if (sfdec->video_frame_rate_den) {
-                int rendering_frame_rate_num = sfdec->video_frame_rate_num * sfdec->playback_speed_num;
-                int rendering_frame_rate_den = sfdec->video_frame_rate_den * sfdec->playback_speed_den;
-                DBG LOG("Got rendering frame rate %d / %d", rendering_frame_rate_num, rendering_frame_rate_den);
+                int64_t rendering_frame_rate_num = (int64_t)sfdec->video_frame_rate_num * sfdec->playback_speed_num;
+                int64_t rendering_frame_rate_den = (int64_t)sfdec->video_frame_rate_den * sfdec->playback_speed_den;
+                DBG LOG("Got rendering frame rate %lld / %lld", (long long)rendering_frame_rate_num, (long long)rendering_frame_rate_den);
                 // Add half a frame, so flooring almost exact match succeeds
                 double frame_length = rendering_frame_rate_num / ( (double)(rendering_frame_rate_den));
                 int64_t half_frame = (int64_t)( (1.0/2.0) * 1000000000.0 / frame_length );

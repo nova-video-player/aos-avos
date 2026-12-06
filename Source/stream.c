@@ -738,6 +738,9 @@ static int _stream_get_speed_anchor_ts( STREAM *s, int current_time_ts, int hear
 	return use_current ? current_time_ts : anchor_ts;
 }
 
+// Represents both PAL film ratios exactly (25000/24000 and 25025/24000).
+#define VIDEO_SPEED_DEN 24000
+
 static int _stream_set_av_speed( STREAM *s, float av_speed )
 {
 	if( !s ) return 1;
@@ -920,8 +923,8 @@ static int _stream_set_av_speed( STREAM *s, float av_speed )
 		_timeline_map_changed( s );
 	}
 
-	int applied_num = (int)( applied_speed * 100 + 0.5f );
-	int applied_den = 100;
+	int applied_num = (int)( applied_speed * VIDEO_SPEED_DEN + 0.5f );
+	int applied_den = VIDEO_SPEED_DEN;
 	applied_num = MAX( 1, applied_num );
 	if( !defer_commit ) {
 		s->video_speed_num = applied_num;
@@ -1123,12 +1126,12 @@ static void _stream_atempo_commit_poll( STREAM *s, int drained )
 	_timeline_map_changed( s );   // deferred atempo commit: the mapping only changes HERE, not at the request
 
 	pthread_mutex_lock(&s->video_control_mutex);
-	int num = (int)( applied_speed * 100 + 0.5f );
+	int num = (int)( applied_speed * VIDEO_SPEED_DEN + 0.5f );
 	num = MAX( 1, num );
 	s->video_speed_num = num;
-	s->video_speed_den = 100;
+	s->video_speed_den = VIDEO_SPEED_DEN;
 	if( s->video_dec && s->video_dec->set_playback_speed && s->video && s->video->valid ) {
-		s->video_dec->set_playback_speed( s->video_dec, 100, num );
+		s->video_dec->set_playback_speed( s->video_dec, VIDEO_SPEED_DEN, num );
 	}
 	pthread_mutex_unlock(&s->video_control_mutex);
 	if( s->video && s->video->valid ) {

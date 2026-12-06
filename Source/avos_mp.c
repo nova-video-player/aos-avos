@@ -303,6 +303,8 @@ int avos_mp_fillmetadata(avos_mp_t *mp, int type, uint64_t size, ID3_TAG *id3_ta
 		if (videop->scale > 0)
 			ADD_INT(gap_key + AVOS_MP_METADATA_VIDEO_TRACK_FPS_SCALE, videop->scale);
 
+		ADD_BOOL(gap_key + AVOS_MP_METADATA_VIDEO_TRACK_CONSTANT_FPS,
+			videop->frame_rate_num > 0 && videop->frame_rate_den > 0);
 		ADD_INT(gap_key + AVOS_MP_METADATA_VIDEO_TRACK_S3DMODE, videop->stereo_mode);
 		ADD_INT(gap_key + AVOS_MP_METADATA_VIDEO_TRACK_DECODER, decoder);
 		ADD_INT(gap_key + AVOS_MP_METADATA_VIDEO_TRACK_COLOR_TRC, videop->color_trc);

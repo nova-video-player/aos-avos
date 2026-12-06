@@ -21,6 +21,7 @@
 #include "debug.h"
 #include "device_config.h"
 #include "global.h"
+#include "ac3_recode.h"
 #include "image.h"
 #include "stream.h"
 #include "util.h"
@@ -174,6 +175,9 @@ static void stream_msg_cb(STREAM *s, STREAM_MESSAGE message)
 
 	DBG MPLOG("%d", message);
 	switch (message) {
+	case STREAM_AUDIO_OUTPUT_AC3_RECODE:
+		avos_mp_sendevent(mp, MEDIA_INFO, MEDIA_INFO_AUDIO_OUTPUT_COMPRESSED, AC3_RECODE_MAX_DELAY_MS);
+		break;
 	case STREAM_AUDIO_OUTPUT_PCM:
 	case STREAM_AUDIO_OUTPUT_COMPRESSED:
 		avos_mp_sendevent(mp, MEDIA_INFO, MEDIA_INFO_AUDIO_OUTPUT_COMPRESSED,

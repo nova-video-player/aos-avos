@@ -57,17 +57,23 @@ typedef struct {
 typedef struct { int mode; } CTX;
 typedef struct STREAM STREAM;
 typedef struct { int (*get_passthrough)(STREAM *); void (*set_vol)(STREAM *); } SINK;
-enum { STREAM_AUDIO_OUTPUT_PCM = 1, STREAM_AUDIO_OUTPUT_COMPRESSED };
+typedef enum { STREAM_AUDIO_OUTPUT_PCM = 1, STREAM_AUDIO_OUTPUT_COMPRESSED, STREAM_AUDIO_OUTPUT_AC3_RECODE } STREAM_MESSAGE;
 struct STREAM {
     AUDIO_PROPERTIES props;
     CTX *audio_ctx;
     SINK *audio_sink;
     int audio_sink_open, ac3_recode_iec_rejected, av_delay;
-    void (*message_cb)(STREAM *, int);
+    int ac3_recode_delay_ms, manual_audio_delay_target_ms, manual_audio_delay_applied_ms;
+    int manual_audio_hold_pending_ms, manual_delay_fmh_baseline, manual_delay_fmh_last, manual_delay_log_until_ms;
+    void (*message_cb)(STREAM *, STREAM_MESSAGE);
 };
 static int reported_output;
-static void report_output(STREAM *s, int output) { assert(s->audio_sink_open); reported_output=output; }
-static void stream_set_av_delay(STREAM *s, int delay) { s->av_delay=delay; }
+static void report_output(STREAM *s, STREAM_MESSAGE output) { assert(s->audio_sink_open); reported_output=output; }
+#include "ac3_recode.h"
+#define MAX(a,b) ((a) > (b) ? (a) : (b))
+#define DBG
+static int atime64(void) { return 0; }
+''' + extract(source('stream.c'), 'int stream_set_av_delay( STREAM *s, int av_delay )') + r'''
 static int passthrough_on, recode, ac3_force_mode2, supports_iec = 1;
 static int fail_mode1, fail_mode2, fail_start, fail_set, calls, starts;
 static int attempts[4];
@@ -113,7 +119,12 @@ int main(void) {
     assert(start(&s) == 0);
     assert(calls==2 && attempts[0]==1 && attempts[1]==2 && starts==1);
     assert(s.ac3_recode_iec_rejected && s.audio_sink_open && ctx.mode==2);
-    assert(reported_output==STREAM_AUDIO_OUTPUT_COMPRESSED && s.av_delay==0);
+    assert(reported_output==STREAM_AUDIO_OUTPUT_AC3_RECODE && s.av_delay==0);
+    assert(s.ac3_recode_delay_ms==100 && !s.manual_audio_delay_target_ms);
+    stream_set_av_delay(&s,-4000);
+    assert(s.ac3_recode_delay_ms==AC3_RECODE_MAX_DELAY_MS && s.av_delay==0);
+    stream_set_av_delay(&s,150);
+    assert(!s.ac3_recode_delay_ms && s.av_delay==150);
     // Lazy encoder setup, seek or track reconfiguration cannot reselect IEC.
     assert(stream_audio_select_ac3_passthrough_mode(&s,"reconfigure")==2);
     calls=starts=0;
@@ -156,6 +167,9 @@ int main(void) {
         assert(reported_output==(mode==0 ? STREAM_AUDIO_OUTPUT_PCM : 0));
         assert(s.av_delay==-100);
     }
+    fail_mode2=0; ctx.mode=passthrough_on=2; calls=starts=0;
+    assert(start(&s)==0 && reported_output==STREAM_AUDIO_OUTPUT_COMPRESSED && s.av_delay==0);
+    fail_mode2=1;
     // Recoding already using Mode 2 has only one creation attempt.
     recode=1; ctx.mode=passthrough_on=2; calls=starts=0;
     assert(start(&s)==1 && calls==1 && !s.ac3_recode_iec_rejected);

@@ -15,6 +15,7 @@
  */
 
 #include "audio_interface.h"
+#include "ac3_recode.h"
 #include "types.h"
 #include "global.h"
 #include "stream.h"
@@ -632,9 +633,11 @@ int stream_set_av_delay( STREAM *s, int av_delay )
 
 	int passthrough_mode = (s->audio_sink && s->audio_sink->get_passthrough)
 		? s->audio_sink->get_passthrough( s ) : 0;
+	// Only the AC3 encoder consumes this content offset. Compressed sinks keep
+	// their normal clock and packet pacing even when audio is delayed.
+	int recode_delay = av_delay < 0 ? -MAX(av_delay, -AC3_RECODE_MAX_DELAY_MS) : 0;
+	__atomic_store_n(&s->ac3_recode_delay_ms, recode_delay, __ATOMIC_RELAXED);
 	if( av_delay < 0 && passthrough_mode ) {
-		serprintf("stream_set_av_delay: negative av_delay=%d is not supported with passthrough mode %d\n",
-			av_delay, passthrough_mode);
 		av_delay = 0;
 	}
 		

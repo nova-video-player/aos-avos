@@ -94,9 +94,15 @@ serprintf("stream_sink_audio_start: cannot set params: fs %d  ch %d  bits %d\r\n
 	// transport, and an unsupported track can reopen this sink as decoded PCM.
 	int compressed = audio_interface_get_passthrough(s->audio_ctx) > 0;
 	if( compressed && s->av_delay < 0 )
-		stream_set_av_delay(s, 0);
-	if( s->message_cb )
-		s->message_cb(s, compressed ? STREAM_AUDIO_OUTPUT_COMPRESSED : STREAM_AUDIO_OUTPUT_PCM);
+		stream_set_av_delay(s, s->av_delay);
+	if( s->message_cb ) {
+		STREAM_MESSAGE output = compressed ? STREAM_AUDIO_OUTPUT_COMPRESSED : STREAM_AUDIO_OUTPUT_PCM;
+#ifdef CONFIG_SPDIF
+		if( compressed && libavos_get_ac3_recoding_enabled() )
+			output = STREAM_AUDIO_OUTPUT_AC3_RECODE;
+#endif
+		s->message_cb(s, output);
+	}
 
 	return 0;
 }

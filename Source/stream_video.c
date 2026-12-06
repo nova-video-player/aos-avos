@@ -225,7 +225,7 @@ static inline STREAM_CPU get_cpu_priority( STREAM *s )
 STREAM_FILTER_AUDIO *stream_filter_audio_agc_new( void );
 STREAM_FILTER_AUDIO *stream_filter_audio_jni_new( void );
 STREAM_FILTER_AUDIO *stream_filter_audio_compress_new( void );
-STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new( void );
+STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new( const int *delay_ms );
 STREAM_FILTER_AUDIO *stream_filter_audio_atempo_new( void );
 STREAM_FILTER_AUDIO *stream_filter_audio_sonic_new( void );
 
@@ -610,7 +610,7 @@ DBGS serprintf("stream_open_audio_filter: opened [%s]\r\n", s->audio_filter->nam
 		// when we have the actual channel count from the decoder
 #ifdef CONFIG_AUDIO_AC3
 		if( ac3_recoding ) {
-			s->audio_filter_ac3 = stream_filter_audio_ac3_new();
+			s->audio_filter_ac3 = stream_filter_audio_ac3_new(&s->ac3_recode_delay_ms);
 			if( s->audio_filter_ac3 ) {
 DBGS serprintf("stream_open_audio_filter: created [%s] (will open lazily on first frame)\r\n", s->audio_filter_ac3->name);
 			}

@@ -385,9 +385,8 @@ to an audible value.
   (the effective delay slews into the blit schedule), independent of the audio
   sink. This is the direction normally needed for AVR setups, where compressed
   decode/DSP makes audio late and the player must hold video to match.
-- **Negative internal `av_delay` (delay audio) is not supported on compressed
-  passthrough.** It works only for decoded PCM, where the delay is realized by
-  inserting PCM silence on the audio path. On passthrough AVOS does not own
+- **Negative internal `av_delay` (delay audio) is supported on decoded PCM output** by
+  inserting silence. On direct passthrough AVOS does not own
   decoded samples, and on-device testing showed timestamp/anchor-only schemes
   cannot realize it: the video pacer is anchored to physical audio progression,
   and mode 2's heard clock is a write-derived bounded estimate rather than a
@@ -395,11 +394,16 @@ to an audible value.
   clocks agree without physically delaying the audio the receiver hears. A real compressed-audio hold (IEC
   pause/null bursts, codec-specific silent frames, or an AudioTrack pause/gap)
   would be required and carries high AVR-mute / decoder-relock / drift risk.
-- The sink reports its output to the player after it starts successfully. On
-  compressed output, the picker caps **audio delay** at zero and AVOS clamps
-  negative internal `av_delay` to zero. A decoded PCM fallback restores both
-  directions and any positive audio delay requested for the session. Opening a
-  compressed track preserves the user's saved PCM preset.
+- **AC3 recoding (mode 3) supports up to +2000 ms of audio delay in the picker.**
+  The encoder holds decoded samples at 48 kHz. Increasing the delay fills the
+  gap with silence. Decreasing it skips the excess held audio. Both operations
+  keep the AC3 packet cadence for IEC and raw AC3 output. At zero the samples
+  go straight to the encoder FIFO. Seeking clears held samples and end of
+  stream drains them before the encoder overlap.
+- The opened sink reports the picker's upper limit. Direct passthrough caps
+  positive audio delay at zero, recoding reports its limit, and PCM fallback
+  restores the saved delay. The session retains the requested value across
+  output changes.
 
 ## Edge Cases
 

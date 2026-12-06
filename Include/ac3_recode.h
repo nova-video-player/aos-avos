@@ -22,6 +22,7 @@
 // output-domain values from the first sink configuration.
 #define AC3_RECODE_SAMPLE_RATE   48000
 #define AC3_RECODE_FRAME_SAMPLES 1536
+#define AC3_RECODE_MAX_DELAY_MS  2000
 
 // AC3 recode output layout: published by the AC3 encoder filter after a fully
 // successful open, then latched into the AudioTrack context when its AC3 sink

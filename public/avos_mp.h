@@ -156,7 +156,7 @@ enum media_info_type {
 	MEDIA_INFO_AUDIO_TRACK_FAILED = 10002,
 	MEDIA_INFO_SUBTITLE_TRACK_APPLIED = 10003,
 	MEDIA_INFO_SUBTITLE_TRACK_FAILED = 10004,
-	MEDIA_INFO_AUDIO_OUTPUT_COMPRESSED = 10005, // extra: 0 decoded PCM, 1 compressed
+	MEDIA_INFO_AUDIO_OUTPUT_COMPRESSED = 10005, // extra: 0 PCM, 1 direct compressed, >1 recoder maximum audio delay (ms)
 };
 
 #if __cplusplus

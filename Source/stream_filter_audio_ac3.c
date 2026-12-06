@@ -56,19 +56,28 @@
 #define AC3_MAX_FRAMES_PER_OUTPUT 8 // keeps worst-case IEC batch below the 64 KiB SPDIF buffer
 #define SURROUND_FOLD_GAIN 0.70710678  // -3 dB fold-down for back surrounds
 
+struct ac3_filter {
+	STREAM_FILTER_AUDIO filter;
+	const int *delay_ms;
+};
+
 struct ctx {
 	AVCodecContext *enc_ctx;      // FFmpeg encoder context
 	SwrContext *swr_ctx;          // Resampler context
 	AVFrame *frame;               // Input frame for encoder
 	AVPacket *pkt;                // Output packet from encoder
 	AVAudioFifo *fifo;            // FIFO for sample accumulation
+	AVAudioFifo *held_pcm;        // User-selected delay, excluded from clock compensation
+	int delay_samples;            // Applied hold, counted down during EOF drain
+	const int *requested_delay_ms;
 	uint8_t *encode_buffer;       // Buffer for encoded AC3 data
 	int encode_buffer_size;       // Size of encode buffer
 	int encode_buffer_used;       // Bytes currently in buffer
 	int encoded_samples;          // Number of PCM samples represented by encoded data
 	int enabled;                  // Filter enabled flag
+	int draining;                 // Resampler drained, releasing held PCM
 	int eof;                      // Resampler and encoder tail queued
-	int encoder_drained;
+	int encoder_flush_sent;
 	int have_input;
 	int channels;                 // Number of input channels
 	int sample_rate;              // Input sample rate
@@ -90,6 +99,8 @@ static void ctx_free(struct ctx *ctx)
 	if (ctx->pkt) {
 		av_packet_free(&ctx->pkt);
 	}
+	if (ctx->held_pcm)
+		av_audio_fifo_free(ctx->held_pcm);
 	if (ctx->fifo) {
 		av_audio_fifo_free(ctx->fifo);
 	}
@@ -337,6 +348,7 @@ static int _open(STREAM_FILTER_AUDIO *f, AUDIO_PROPERTIES *audio)
 	f->priv = ctx;
 	ctx->enabled = 1;  // This filter is created only for AC3 recoding
 	ctx->sample_rate = audio->samplesPerSec;
+	ctx->requested_delay_ms = ((struct ac3_filter *)f)->delay_ms;
 	ctx->pts = 0;
 
 	// Find AC3 encoder
@@ -475,6 +487,50 @@ static int frame_error(AUDIO_FRAME *frame)
 	return -1;
 }
 
+// A delay increase (or a short clip at EOF) can leave a silence prefix.
+static int read_held_pcm(struct ctx *ctx, uint8_t **data, int count, int silence)
+{
+	int channels = ctx->enc_ctx->ch_layout.nb_channels;
+	if (silence && av_samples_set_silence(data, 0, silence, channels, AV_SAMPLE_FMT_FLTP) < 0)
+		return -1;
+	if (count > silence) {
+		void *planes[AV_NUM_DATA_POINTERS];
+		for (int ch = 0; ch < channels; ch++)
+			planes[ch] = (float *)data[ch] + silence;
+		if (av_audio_fifo_read(ctx->held_pcm, planes, count - silence) != count - silence)
+			return -1;
+	}
+	return 0;
+}
+
+// Replace the samples going to the encoder one for one, keeping its cadence.
+static int queue_pcm(struct ctx *ctx, uint8_t **data, int count)
+{
+	int delay_ms = __atomic_load_n(ctx->requested_delay_ms, __ATOMIC_RELAXED);
+	int target = delay_ms * (AC3_RECODE_SAMPLE_RATE / 1000);
+	ctx->delay_samples = target;
+	if (target > 0) {
+		int channels = ctx->enc_ctx->ch_layout.nb_channels;
+		if (!ctx->held_pcm) {
+			ctx->held_pcm = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, channels, target);
+			if (!ctx->held_pcm)
+				return -1;
+		}
+		int held = av_audio_fifo_size(ctx->held_pcm);
+		if (held > target && av_audio_fifo_drain(ctx->held_pcm, held - target) < 0)
+			return -1;
+		int silence = MIN(count, MAX(0, target - held));
+		if (av_audio_fifo_write(ctx->held_pcm, (void **)data, count) != count)
+			return -1;
+		if (read_held_pcm(ctx, data, count, silence) < 0)
+			return -1;
+	} else if (ctx->held_pcm) {
+		av_audio_fifo_free(ctx->held_pcm);
+		ctx->held_pcm = NULL;
+	}
+	return av_audio_fifo_write(ctx->fifo, (void **)data, count) == count ? 0 : -1;
+}
+
 static int queue_resampled(struct ctx *ctx, const uint8_t *input, int samples)
 {
 	const uint8_t *in_data[] = { input };
@@ -490,9 +546,7 @@ static int queue_resampled(struct ctx *ctx, const uint8_t *input, int samples)
 		return -1;
 	int count = swr_convert(ctx->swr_ctx, out_data, capacity,
 		input ? in_data : NULL, samples);
-	if (count > 0 &&
-	    (av_audio_fifo_realloc(ctx->fifo, av_audio_fifo_size(ctx->fifo) + count) < 0 ||
-	     av_audio_fifo_write(ctx->fifo, (void **)out_data, count) != count))
+	if (count > 0 && queue_pcm(ctx, out_data, count) < 0)
 		count = -1;
 	av_freep(&out_data[0]);
 	return count;
@@ -539,15 +593,19 @@ static int encode_batch(struct ctx *ctx, AUDIO_FRAME *output)
 		if (avcodec_receive_packet(ctx->enc_ctx, ctx->pkt) < 0 || append_packet(ctx) < 0)
 			return frame_error(output);
 	}
-	if (ctx->eof && !av_audio_fifo_size(ctx->fifo) && !ctx->encoder_drained) {
-		if (avcodec_send_frame(ctx->enc_ctx, NULL) < 0)
-			return frame_error(output);
-		// AC3 has no delayed packets. Its overlap was flushed with silence below.
-		if (avcodec_receive_packet(ctx->enc_ctx, ctx->pkt) != AVERROR_EOF) {
-			av_packet_unref(ctx->pkt);
-			return frame_error(output);
+	if (ctx->eof && !av_audio_fifo_size(ctx->fifo)) {
+		if (!ctx->encoder_flush_sent) {
+			if (avcodec_send_frame(ctx->enc_ctx, NULL) < 0)
+				return frame_error(output);
+			ctx->encoder_flush_sent = 1;
 		}
-		ctx->encoder_drained = 1;
+		while (ctx->encoded_samples / frame_size < AC3_MAX_FRAMES_PER_OUTPUT) {
+			int ret = avcodec_receive_packet(ctx->enc_ctx, ctx->pkt);
+			if (ret == AVERROR_EOF)
+				break;
+			if (ret < 0 || append_packet(ctx) < 0)
+				return frame_error(output);
+		}
 	}
 	output->data = ctx->encode_buffer;
 	output->size = ctx->encode_buffer_used;
@@ -586,7 +644,7 @@ static int _filter(STREAM_FILTER_AUDIO *f, AUDIO_FRAME *frame)
 			return frame_error(frame);
 		ctx = f->priv;
 	}
-	if (!ctx->enabled || ctx->eof || !ctx->enc_ctx || !ctx->swr_ctx || !ctx->fifo ||
+	if (!ctx->enabled || ctx->draining || !ctx->enc_ctx || !ctx->swr_ctx || !ctx->fifo ||
 	    frame->size % (ctx->channels * sizeof(int16_t)))
 		return frame_error(frame);
 	int samples = frame->size / (ctx->channels * sizeof(int16_t));
@@ -602,16 +660,34 @@ static int _drain(STREAM_FILTER_AUDIO *f, AUDIO_FRAME *frame, int end)
 	struct ctx *ctx = f->priv;
 	if (!ctx)
 		return 0;
-	if (end && !ctx->eof) {
+	if (end && !ctx->draining) {
 		int count;
 		do {
 			count = queue_resampled(ctx, NULL, 0);
 			if (count < 0)
 				return frame_error(frame);
 		} while (count > 0);
-		// The AC3 encoder retains initial_padding samples of overlap, even when
-		// the FIFO ends on a full frame. Feed silence to release that final audio.
-		int tail = ctx->have_input ? ctx->enc_ctx->initial_padding : 0;
+		ctx->draining = 1;
+	}
+	if (end && !ctx->eof) {
+		// Release one frame per call so the intentional hold never appears as
+		// encoder backlog to the A/V clock. A short clip can still owe silence.
+		if (ctx->delay_samples > 0) {
+			int n = MIN(ctx->delay_samples, ctx->enc_ctx->frame_size);
+			int held = ctx->held_pcm ? av_audio_fifo_size(ctx->held_pcm) : 0;
+			int silence = MIN(n, ctx->delay_samples - held);
+			if (av_frame_make_writable(ctx->frame) < 0 ||
+			    read_held_pcm(ctx, ctx->frame->data, n, silence) < 0 ||
+			    av_audio_fifo_write(ctx->fifo, (void **)ctx->frame->data, n) != n)
+				return frame_error(frame);
+			ctx->delay_samples -= n;
+			if (ctx->delay_samples)
+				return encode_batch(ctx, frame);
+		}
+		// Encoders without delayed packet support need silence to release their
+		// final overlap. Other versions emit that overlap when drained.
+		int tail = ctx->have_input && !(ctx->enc_ctx->codec->capabilities & AV_CODEC_CAP_DELAY)
+			? ctx->enc_ctx->initial_padding : 0;
 		if (tail > 0) {
 			if (tail > ctx->enc_ctx->frame_size || av_frame_make_writable(ctx->frame) < 0 ||
 			    av_samples_set_silence(ctx->frame->data, 0, tail,
@@ -701,15 +777,17 @@ static int _delay(STREAM_FILTER_AUDIO *f)
 	return delay_ms;
 }
 
-STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new(void)
+STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new(const int *delay_ms)
 {
-	STREAM_FILTER_AUDIO *f = acalloc(1, sizeof(STREAM_FILTER_AUDIO));
+	struct ac3_filter *ac3 = acalloc(1, sizeof(*ac3));
 
-	if (!f) {
+	if (!ac3) {
 		serprintf("faac3: failed to allocate filter structure\n");
 		return NULL;
 	}
 
+	ac3->delay_ms = delay_ms;
+	STREAM_FILTER_AUDIO *f = &ac3->filter;
 	// Initialize function pointers for audio filter interface
 	static char name[] = "AC3 Encoder";
 	f->name      = name;
@@ -728,7 +806,7 @@ STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new(void)
 
 #else
 // Stub implementation when FFmpeg is not available
-STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new(void)
+STREAM_FILTER_AUDIO *stream_filter_audio_ac3_new(const int *delay_ms)
 {
 	serprintf("faac3: AC3 encoder not available (FFmpeg disabled)\n");
 	return NULL;

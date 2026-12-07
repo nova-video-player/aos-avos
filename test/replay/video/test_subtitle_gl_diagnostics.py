@@ -225,7 +225,14 @@ static void vertex_pointer(GLuint index, GLint size, GLenum type, int normalized
     else assert((const GLfloat *)p == base + 3);
     if (is("attribute_failure")) pending_error = 0x0502;
 }
+static int overlay_blend_configured;
+static void blend_func_separate(GLenum src_rgb, GLenum dst_rgb, GLenum src_alpha, GLenum dst_alpha) {
+    assert(src_rgb == GL_SRC_ALPHA && dst_rgb == GL_ONE_MINUS_SRC_ALPHA);
+    assert(src_alpha == GL_ONE && dst_alpha == GL_ONE_MINUS_SRC_ALPHA);
+    overlay_blend_configured = 1;
+}
 static void draw(GLenum mode, GLint first, GLsizei count) {
+    assert(overlay_blend_configured);
     assert(current && !suspended && vertices_set > draws);
     assert(mode == GL_TRIANGLE_STRIP && first == 0 && count == 4);
     assert(memcmp(data, expected[texture_w == 4 ? 0 : 1], sizeof(data)) == 0);
@@ -265,6 +272,7 @@ static void delete_texture(GLsizei n, const GLuint *p) {
 #define glBindTexture bind_texture
 #define glTexParameteri texture_parameter
 #define glTexImage2D tex_image
+#define glBlendFuncSeparate blend_func_separate
 #define calloc recorded_calloc
 #define glVertexAttribPointer vertex_pointer
 #define glDrawArrays draw

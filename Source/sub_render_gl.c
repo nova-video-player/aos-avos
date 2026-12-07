@@ -410,8 +410,11 @@ static void* egl_render_thread(void* arg) {
                 }
             }
             glUseProgram(r->gl_program);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glEnable(GL_BLEND);
+            // Textures contain straight RGBA. Accumulate premultiplied RGB and source-over
+            // alpha in the transparent overlay that Android composites over the video.
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                                GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
         int event_index = 0;
         for (SUB_EVENT *ev = frame_to_draw->events; ev; ev = ev->next, event_index++) {

@@ -180,7 +180,7 @@ enum {
     GL_VERTEX_SHADER, GL_FRAGMENT_SHADER, GL_COMPILE_STATUS, GL_LINK_STATUS,
     GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_LINEAR,
     GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE, GL_COLOR_BUFFER_BIT,
-    GL_BLEND, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_UNPACK_ALIGNMENT,
+    GL_BLEND, GL_ONE, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_UNPACK_ALIGNMENT,
     GL_RGBA, GL_UNSIGNED_BYTE, GL_FLOAT, GL_FALSE, GL_TRIANGLE_STRIP,
     GL_MAX_TEXTURE_SIZE
 };
@@ -212,6 +212,7 @@ static inline void   glUseProgram(GLuint program) {}
 static inline void   glEnable(GLenum cap) {}
 static inline void   glDisable(GLenum cap) {}
 static inline void   glBlendFunc(GLenum sfactor, GLenum dfactor) {}
+static inline void   glBlendFuncSeparate(GLenum src_rgb, GLenum dst_rgb, GLenum src_alpha, GLenum dst_alpha) {}
 static inline void   glPixelStorei(GLenum pname, GLint param) {}
 static inline void   glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
                                   GLint border, GLenum format, GLenum type, const void *pixels) {}

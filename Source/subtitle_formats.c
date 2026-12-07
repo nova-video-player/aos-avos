@@ -341,10 +341,8 @@ DBG serprintf( "subtitles: cannot alloc sub_array\n" );
 			}
 			count += i;
 		}
-		if( title->delete ) {
-DBG serprintf("sub: delete %s\n", title->filename );
-			file_remove( title->filename );
-		}
+		// A UTF-16 source converted to a temp file must survive until the
+		// deferred parse reads it: free_subs() removes it with the track.
 		title = title->next;
 	}
 
@@ -358,7 +356,8 @@ DBG {
 	int i;
 	for( i = 0; i < sub_array->cnt; i++ ) {
 		uni_sub *u = sub_array->converted[i];
-		const char *path = u->spex && u->spex->filename ? u->spex->filename : "?";
+		const char *path = u->spex ? ( u->spex->org_name ? u->spex->org_name : u->spex->filename ) : NULL;
+		if( !path ) path = "?";
 		const char *base = strrchr( path, '/' );
 		serprintf("subs for %d: file [%s]  lang [%s]  format [%s]\n", i,
 		          base ? base + 1 : path, u->identifier ? u->identifier : "?",

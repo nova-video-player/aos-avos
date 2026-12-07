@@ -1112,8 +1112,9 @@ DBGS serprintf("has size %dx%d\n", conv->spex->size_w, conv->spex->size_h );
 		s->av.subs_max ++;
 
 		strnZcpy( sub->name, conv->identifier, AV_NAME_LEN );
-		if( conv->spex && conv->spex->filename ) {
-			strnZcpy( sub->path, conv->spex->filename, MAX_NAME_LEN );
+		// Report the original file, not a UTF-16 conversion temp file.
+		if( conv->spex && ( conv->spex->org_name || conv->spex->filename ) ) {
+			strnZcpy( sub->path, conv->spex->org_name ? conv->spex->org_name : conv->spex->filename, MAX_NAME_LEN );
 		}
 	}
 	pthread_mutex_unlock( &s->subtitle_table_lock );

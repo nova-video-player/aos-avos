@@ -137,7 +137,7 @@ void sub_engine_surface_resized(SUB_ENGINE *eng, int width, int height);
 // including before a track is open.
 void sub_engine_set_video_box(SUB_ENGINE *eng, int x, int y, int w, int h);
 // Top-aligned projector overflow is valid only for the reported canvas height.
-void sub_engine_set_video_box_for_canvas(SUB_ENGINE *eng, int x, int y, int w, int h, int top_crop_canvas_h);
+void sub_engine_set_video_box_for_canvas(SUB_ENGINE *eng, int x, int y, int w, int h, int top_crop_canvas_h, int original_four_three);
 
 // Reports how many pixels at the bottom of the subtitle canvas a bitmap cue (PGS/VobSub)
 // must stay clear of: the playback controls while they are shown, or the system bottom area
@@ -200,7 +200,7 @@ int sub_engine_poll_and_publish(SUB_ENGINE *eng, SUB_RENDERER *r);
 void sub_engine_free_frame(SUB_FRAME *frame);                          // static global free — for internal use only
 void sub_engine_release_frame(SUB_ENGINE *eng, SUB_FRAME *frame);      // backend-aware release — use this in sub_render_gl.c
 // pixel_aspect is the source pixel width/height for VobSub and 1 for square pixels.
-int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, float pixel_aspect, int64_t pts_ms, int64_t duration_ms);
+int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, float pixel_aspect, int is_pgs, int64_t pts_ms, int64_t duration_ms);
 
 void sub_engine_set_ui_mode(SUB_ENGINE *eng, int mode);
 

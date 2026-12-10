@@ -40,6 +40,8 @@ typedef struct {
                                               // zoom-crop/stretch), as reported by
                                               // sub_engine_set_video_box(). A taller canvas
                                               // allows subtitle placement in the letterbox bars.
+    int        original_four_three;
+    int        widescreen_pgs;
     int        bottom_inset;                 // bottom pixels the cue must stay clear of
                                               // (controls / system bars), from
                                               // sub_engine_set_bottom_inset().
@@ -101,6 +103,7 @@ static int gfx_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params
     ctx->video_box_y  = params->video_box_h > 0 ? params->video_box_y : 0;
     ctx->video_box_w  = params->video_box_w > 0 ? params->video_box_w : ctx->canvas_w;
     ctx->video_box_h  = params->video_box_h > 0 ? params->video_box_h : ctx->canvas_h;
+    ctx->original_four_three = params->original_four_three;
     ctx->bottom_inset = params->bottom_inset > 0 ? params->bottom_inset : 0;
     ctx->vpos         = params->gfx_vpos < -100 ? -100 : params->gfx_vpos > 100 ? 100 : params->gfx_vpos;
     ctx->scale        = gfx_clamp_scale(params->gfx_scale);
@@ -125,7 +128,7 @@ static int gfx_feed_bitmap(SUB_FORMAT_BACKEND *be,
                            int width, int height, int pitch,
                            int colorspace,
                            int x_offset, int y_offset,
-                           float pixel_aspect, int64_t pts_ms, int64_t duration_ms)
+                           float pixel_aspect, int is_pgs, int64_t pts_ms, int64_t duration_ms)
 {
     GFX_BACKEND *ctx = (GFX_BACKEND *)be->priv;
 
@@ -168,6 +171,8 @@ static int gfx_feed_bitmap(SUB_FORMAT_BACKEND *be,
     frame->video_h        = ctx->canvas_h;
     frame->gfx_stream_w   = ctx->gfx_stream_w;
     frame->gfx_stream_h   = ctx->gfx_stream_h;
+    ctx->widescreen_pgs = is_pgs && (int64_t)ctx->gfx_stream_w * 9 == (int64_t)ctx->gfx_stream_h * 16;
+    frame->gfx_fit_picture_height = ctx->original_four_three && ctx->widescreen_pgs;
     frame->gfx_pixel_aspect = pixel_aspect;
     frame->video_box_x    = ctx->video_box_x;
     frame->video_box_y    = ctx->video_box_y;
@@ -239,6 +244,7 @@ static int gfx_geometry_stale(const GFX_BACKEND *ctx, const SUB_FRAME *f) {
     return f->video_w     != ctx->canvas_w     || f->video_h     != ctx->canvas_h     ||
            f->video_box_x != ctx->video_box_x  || f->video_box_y != ctx->video_box_y  ||
            f->video_box_w != ctx->video_box_w  || f->video_box_h != ctx->video_box_h  ||
+           f->gfx_fit_picture_height != (ctx->original_four_three && ctx->widescreen_pgs) ||
            f->gfx_inset_bottom != ctx->bottom_inset ||
            f->gfx_vpos         != ctx->vpos ||
            f->gfx_scale        != ctx->scale;
@@ -267,6 +273,7 @@ static SUB_FRAME *gfx_clone_with_geometry(const GFX_BACKEND *ctx, const SUB_FRAM
     f->duration_ms  = src->duration_ms;
     f->video_w      = ctx->canvas_w;       f->video_h      = ctx->canvas_h;
     f->gfx_stream_w = ctx->gfx_stream_w;   f->gfx_stream_h = ctx->gfx_stream_h;
+    f->gfx_fit_picture_height = ctx->original_four_three && ctx->widescreen_pgs;
     f->gfx_pixel_aspect = src->gfx_pixel_aspect;
     f->video_box_x  = ctx->video_box_x;    f->video_box_y  = ctx->video_box_y;
     f->video_box_w  = ctx->video_box_w;    f->video_box_h  = ctx->video_box_h;
@@ -364,9 +371,10 @@ static int gfx_resize(SUB_FORMAT_BACKEND *be, int canvas_w, int canvas_h) {
 // symmetric screen resize) and the box can change without the canvas
 // resizing (e.g. margins preference flipped without rotating).
 // ---------------------------------------------------------------------------
-static int gfx_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h) {
+static int gfx_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h, int original_four_three) {
     (void)top_crop_canvas_h;
     GFX_BACKEND *ctx = (GFX_BACKEND *)be->priv;
+    ctx->original_four_three = original_four_three;
     ctx->video_box_x = x;
     ctx->video_box_y = y;
     ctx->video_box_w = w;

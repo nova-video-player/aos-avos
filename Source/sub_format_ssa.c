@@ -1044,7 +1044,8 @@ static int ssa_resize(SUB_FORMAT_BACKEND *be, int canvas_w, int canvas_h) {
 // Where the video's own box sits inside the canvas (see sub_engine_set_video_box()). Until
 // this existed only the GFX backend consumed it; libass needs it to keep PlayRes scaling and
 // \pos placement tied to the video instead of the (possibly bar-extended) canvas.
-static int ssa_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h) {
+static int ssa_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h, int original_four_three) {
+    (void)original_four_three;
     SSA_BACKEND *ctx = (SSA_BACKEND *)be->priv;
     pthread_mutex_lock(&ctx->lock);
     ctx->box_x = x; ctx->box_y = y; ctx->box_w = w; ctx->box_h = h;

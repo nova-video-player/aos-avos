@@ -31,6 +31,7 @@
  * video through its own backend.
  *
  *   1. NOMINAL: correct for the source pixel aspect and centre the plane in the viewport.
+ *      Widescreen PGS over original 4:3 video uses the picture height and origin instead.
  *      When the viewport extends into letterbox bars, keep the authored vertical placement:
  *      a wide DVD pixel can expand the plane horizontally, and step 2 fits the visible cue.
  *
@@ -157,8 +158,17 @@ static inline void gfx_map_to_canvas(const SUB_FRAME *f, const SUB_EVENT *ev,
     const float fit_w = has_bars && par > 1.0f ? fw : fw * par;
     float sy = cw / fit_w;
     if (ch / fh < sy) sy = ch / fh;
+    float oy = (ch - fh * sy) * 0.5f;
+    // A widescreen PGS plane can describe a pillarboxed 4:3 master. Match the
+    // picture's height and centre so removing the side bars preserves authored Y.
+    // Box and viewport updates arrive separately during rotation.
+    if (f->gfx_fit_picture_height && f->video_box_x == 0 && f->video_box_w == f->video_w &&
+        f->video_box_h > 0 && f->video_box_y >= 0 && f->video_box_y <= f->video_h - f->video_box_h) {
+        sy = f->video_box_h / fh;
+        oy = (float)f->video_box_y;
+    }
     const float sx = sy * par;
-    const float ox = (cw - fw * sx) * 0.5f, oy = (ch - fh * sy) * 0.5f;
+    const float ox = (cw - fw * sx) * 0.5f;
 
     // Union of the frame's bitmap events (always including ev), nominal placement.
     GFX_BOX b;

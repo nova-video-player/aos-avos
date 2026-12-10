@@ -157,7 +157,7 @@ int main(void) {
      * render-in-black-bars off" case from the comment: content_h is
      * unchanged (still 608) but short_side moves from 1080 to 608. --- */
     be->resize(be, box_w, video_only_canvas_h);
-    be->set_video_box(be, 0, 0, box_w, video_only_canvas_h, 0);
+    be->set_video_box(be, 0, 0, box_w, video_only_canvas_h, 0, 0);
 
     int h_after = rendered_ink_height(be, 0);
 
@@ -197,7 +197,7 @@ int main(void) {
      * short_side, since width is still the shorter side -- fixed, but
      * change the box height so content_h moves. --- */
     be->resize(be, box_w, box_w * 3); /* short_side stays == box_w */
-    be->set_video_box(be, 0, 0, box_w, box_w * 2, 0); /* content_h changes: box_h -> box_w*2 */
+    be->set_video_box(be, 0, 0, box_w, box_w * 2, 0, 0); /* content_h changes: box_h -> box_w*2 */
     int h_content_only = rendered_ink_height(be, 0);
     printf("== content_h-only change: box_h %d -> %d, short_side fixed at %d\n",
            video_only_canvas_h, box_w * 2, box_w);

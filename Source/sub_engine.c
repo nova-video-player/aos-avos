@@ -98,6 +98,7 @@ struct SUB_ENGINE {
     int video_box_x, video_box_y;
     int video_box_w, video_box_h;
     int top_crop_canvas_h;
+    int original_four_three;
 
     // Bottom space a bitmap cue must stay clear of, as last reported by
     // sub_engine_set_bottom_inset(). Unlike the canvas size and the box it describes the UI,
@@ -303,6 +304,7 @@ void sub_engine_attach_surface(SUB_ENGINE *eng, ANativeWindow *window) {
     eng->video_box_x = 0; eng->video_box_y = 0;
     eng->video_box_w = 0; eng->video_box_h = 0;
     eng->top_crop_canvas_h = 0;
+    eng->original_four_three = 0;
     // The cache above was just invalidated, but the LIVE backend still holds whatever box it
     // was last given. Mark the box dirty so poll_frame() pushes the (zeroed) cache into it;
     // otherwise the cache says "video fills canvas" while the backend keeps rendering with the
@@ -331,6 +333,7 @@ void sub_engine_detach_surface(SUB_ENGINE *eng) {
     eng->video_box_x = 0; eng->video_box_y = 0;
     eng->video_box_w = 0; eng->video_box_h = 0;
     eng->top_crop_canvas_h = 0;
+    eng->original_four_three = 0;
     // Keep the live backend consistent with the invalidated cache -- same reason as in
     // sub_engine_attach_surface(). Callers that keep using the engine after a detach (the
     // 2D->3D switch) must replay the real box right after this call
@@ -365,10 +368,10 @@ void sub_engine_surface_resized(SUB_ENGINE *eng, int width, int height) {
 
 // See sub_engine.h for the full doc comment.
 void sub_engine_set_video_box(SUB_ENGINE *eng, int x, int y, int w, int h) {
-    sub_engine_set_video_box_for_canvas(eng, x, y, w, h, 0);
+    sub_engine_set_video_box_for_canvas(eng, x, y, w, h, 0, 0);
 }
 
-void sub_engine_set_video_box_for_canvas(SUB_ENGINE *eng, int x, int y, int w, int h, int top_crop_canvas_h) {
+void sub_engine_set_video_box_for_canvas(SUB_ENGINE *eng, int x, int y, int w, int h, int top_crop_canvas_h, int original_four_three) {
     if (!eng) return;
 
     DBG serprintf("SUB_SURFACE: Video box set: (%d,%d) %dx%d\n", x, y, w, h);
@@ -383,6 +386,7 @@ void sub_engine_set_video_box_for_canvas(SUB_ENGINE *eng, int x, int y, int w, i
     eng->video_box_x = x; eng->video_box_y = y;
     eng->video_box_w = w; eng->video_box_h = h;
     eng->top_crop_canvas_h = top_crop_canvas_h;
+    eng->original_four_three = original_four_three && w > 0 && h > 0;
     eng->geometry_dirty |= SUB_GEOM_BOX;
     broadcast_wake_locked(eng); // same pattern feed()/flush()/etc. already use
     pthread_mutex_unlock(&eng->lock);
@@ -467,6 +471,7 @@ int sub_engine_open_track(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, in
     box_x = eng->video_box_x; box_y = eng->video_box_y;
     box_w = eng->video_box_w; box_h = eng->video_box_h;
     int top_crop_canvas_h = eng->top_crop_canvas_h;
+    int original_four_three = eng->original_four_three;
     int bottom_inset = eng->bottom_inset;
     int gfx_vpos = eng->gfx_vpos;
     int gfx_scale = eng->gfx_scale;
@@ -506,6 +511,7 @@ int sub_engine_open_track(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, in
         .video_box_x = box_x, .video_box_y = box_y,
         .video_box_w = box_w, .video_box_h = box_h,
         .top_crop_canvas_h = top_crop_canvas_h,
+        .original_four_three = original_four_three,
         .bottom_inset = bottom_inset,
         .gfx_vpos = gfx_vpos,
         .gfx_scale = gfx_scale,
@@ -820,7 +826,7 @@ int sub_engine_poll_and_publish(SUB_ENGINE *eng, SUB_RENDERER *r) {
                 bx = 0; by = 0; bw = eng->canvas_w; bh = eng->canvas_h;
             }
             // Still unresolved (no canvas either): leave the backend on its open() fallback.
-            if (bw > 0 && bh > 0) be->set_video_box(be, bx, by, bw, bh, eng->top_crop_canvas_h);
+            if (bw > 0 && bh > 0) be->set_video_box(be, bx, by, bw, bh, eng->top_crop_canvas_h, eng->original_four_three);
         }
         if ((eng->geometry_dirty & SUB_GEOM_INSET) && be->set_bottom_inset)
             be->set_bottom_inset(be, eng->bottom_inset);
@@ -868,14 +874,14 @@ void sub_engine_release_frame(SUB_ENGINE *eng, SUB_FRAME *frame) {
     sub_frame_unref(frame);
 }
 
-int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, float pixel_aspect, int64_t pts_ms, int64_t duration_ms) {
+int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, float pixel_aspect, int is_pgs, int64_t pts_ms, int64_t duration_ms) {
     if (!eng || !pixels || width <= 0 || height <= 0) return -1;
 
     pthread_mutex_lock(&eng->lock);
     SUB_FORMAT_BACKEND *backend = eng->active_backend;
     int ret = -1;
     if (backend && backend->feed_bitmap) {
-        ret = backend->feed_bitmap(backend, pixels, width, height, pitch, colorspace, x_offset, y_offset, pixel_aspect, pts_ms, duration_ms);
+        ret = backend->feed_bitmap(backend, pixels, width, height, pitch, colorspace, x_offset, y_offset, pixel_aspect, is_pgs, pts_ms, duration_ms);
     }
     broadcast_wake_locked(eng); // <--- WAKE THE GL THREAD
     pthread_mutex_unlock(&eng->lock);

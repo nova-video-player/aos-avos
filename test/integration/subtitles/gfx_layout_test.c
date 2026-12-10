@@ -92,7 +92,25 @@ static const CUE CU[] = {
 };
 static const int INSET_PORTRAIT_FRAC[] = { 0, 1, 2 };    // 0 hidden, 1 controls, 2 system bar only
 
+static void test_pillarboxed_pgs(void) {
+    SUB_FRAME f = make_frame(1080, 2400, 1920, 1080, 0);
+    f.video_box_y = 795;
+    f.video_box_h = 810;
+    f.gfx_fit_picture_height = 1;
+    SUB_EVENT top = {.kind = SUB_EVENT_BITMAP, .x = 0, .y = 60, .w = 80, .h = 50};
+    SUB_EVENT bottom = {.kind = SUB_EVENT_BITMAP, .x = 1000, .y = 900, .w = 300, .h = 60};
+    top.next = &bottom;
+    f.events = &top;
+    R a = map(&f, &top), b = map(&f, &bottom);
+    check("edge sign and dialogue keep their relative positions", near(a.x, 10.8f, .01f) &&
+          near(b.x - a.x, 750, .01f) && near(a.y, 840, .01f) && near(b.y, 1470, .01f));
+    f.video_w = 720; // Surface resized before the box callback arrives.
+    R stale = map(&f, &top);
+    check("stale portrait box falls back to viewport fit", near(stale.sy, 720.f / 1920, .001f));
+}
+
 int main(void) {
+    test_pillarboxed_pgs();
     printf("\n== matrix: viewport x stream frame x cue x reserved space (controls hidden / shown / system bar)\n");
     for (unsigned v = 0; v < sizeof VP / sizeof *VP; v++) {
         const VIEWPORT *vp = &VP[v];

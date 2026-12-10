@@ -55,7 +55,7 @@ static SUB_FORMAT_BACKEND *open_backend(int inset) {
 }
 static void feed(SUB_FORMAT_BACKEND *be) {
     uint8_t px[8 * 4 * 4]; memset(px, 0xFF, sizeof px);
-    be->feed_bitmap(be, px, 8, 4, 8 * 4, 0 /* any colorspace: pixels are not inspected */, 100, 900, 1.0f, 0, -1);   // unbounded cue
+    be->feed_bitmap(be, px, 8, 4, 8 * 4, 0 /* any colorspace: pixels are not inspected */, 100, 900, 1.0f, 0, 0, -1);   // unbounded cue
 }
 
 static void test_vobsub_geometry(void) {
@@ -79,11 +79,11 @@ static void test_vobsub_geometry(void) {
     SUB_FORMAT_OPEN_PARAMS p = {.video_w = 720, .video_h = 576, .real_video_w = 720, .real_video_h = 576};
     be->open(be, &p);
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
-        be->feed_bitmap(be, pixels, 332, 62, 332 * 4, 0, 194, cases[i].cue_y, cases[i].par, 0, -1);
+        be->feed_bitmap(be, pixels, 332, 62, 332 * 4, 0, 194, cases[i].cue_y, cases[i].par, 0, 0, -1);
         // Deliver the cue before the geometry update, as happens on rotation or while paused.
         SUB_FRAME *first = be->render_at(be, 0);
         be->resize(be, cases[i].cw, cases[i].ch);
-        be->set_video_box(be, cases[i].bx, cases[i].by, cases[i].bw, cases[i].bh, 0);
+        be->set_video_box(be, cases[i].bx, cases[i].by, cases[i].bw, cases[i].bh, 0, 0);
         be->set_bottom_inset(be, cases[i].inset);
         SUB_FRAME *resized = be->render_at(be, 0);
         SUB_FRAME *f = resized ? resized : first;
@@ -99,8 +99,60 @@ static void test_vobsub_geometry(void) {
     free(be);
 }
 
+// Replay the episode's bottom cue, then change layout with the same bitmap still on screen.
+static void test_pgs_picture_height(void) {
+    static uint8_t pixels[759 * 57 * 4];
+    SUB_FORMAT_BACKEND *be = sub_format_gfx_create();
+    SUB_FORMAT_OPEN_PARAMS p = {
+        .video_w = 1429, .video_h = 1080, .video_box_w = 1429, .video_box_h = 1080,
+        .real_video_w = 1920, .real_video_h = 1080, .original_four_three = 1
+    };
+    be->open(be, &p);
+    be->feed_bitmap(be, pixels, 759, 57, 759 * 4, 0, 585, 909, 1, 1, 0, -1);
+    SUB_FRAME *first = be->render_at(be, 0);
+    float x, y, w, h, sx, sy;
+    gfx_map_to_canvas(first, first->events, &x, &y, &w, &h, &sx, &sy);
+    CHECK(x == 339.5f && y == 909 && w == 759 && h == 57, "episode cue keeps its authored height and Y");
+    be->set_video_box(be, 0, 0, 1429, 1080, 0, 0);
+    SUB_FRAME *forced = be->render_at(be, 0);
+    CHECK(forced && !forced->gfx_fit_picture_height && first->gfx_fit_picture_height,
+          "changing aspect mode updates the paused cue even with identical box dimensions");
+    gfx_map_to_canvas(forced, forced->events, &x, &y, &w, &h, &sx, &sy);
+    CHECK(fabsf(sy - 1429.f / 1920) < .001f && fabsf(y - 814.64f) < 1, "forced aspect retains viewport fit");
+    sub_frame_unref(forced);
+    sub_frame_unref(first);
+
+    be->resize(be, 1000, 2400);
+    be->set_video_box(be, 0, 855, 1000, 750, 0, 1);
+    SUB_FRAME *portrait = be->render_at(be, 0);
+    gfx_map_to_canvas(portrait, portrait->events, &x, &y, &w, &h, &sx, &sy);
+    CHECK(fabsf(y - (855 + 909 * 750.f / 1080)) < .01f && sx == sy, "portrait uses cutout-adjusted video height and origin");
+    sub_frame_unref(portrait);
+    be->set_video_box(be, 0, 30, 1000, 750, 0, 1);
+    be->feed_bitmap(be, pixels, 759, 57, 759 * 4, 0, 10, 70, 1, 1, 0, -1);
+    SUB_FRAME *top = be->render_at(be, 0);
+    gfx_map_to_canvas(top, top->events, &x, &y, &w, &h, &sx, &sy);
+    CHECK(fabsf(x - 10) < .01f && fabsf(y - (30 + 70 * 750.f / 1080)) < .01f,
+          "projector top sign tracks video origin and stays inside the usable width");
+    sub_frame_unref(top);
+    be->feed_bitmap(be, pixels, 759, 57, 759 * 4, 0, 585, 909, 1, 0, 0, -1);
+    SUB_FRAME *dvd = be->render_at(be, 0);
+    CHECK(!dvd->gfx_fit_picture_height, "DVD with the same plane keeps its own placement");
+    sub_frame_unref(dvd);
+    be->close(be);
+    p.real_video_w = 1440;
+    be->open(be, &p);
+    be->feed_bitmap(be, pixels, 759, 57, 759 * 4, 0, 585, 909, 1, 1, 0, -1);
+    SUB_FRAME *narrow = be->render_at(be, 0);
+    CHECK(!narrow->gfx_fit_picture_height, "4:3 PGS retains viewport fit");
+    sub_frame_unref(narrow);
+    be->close(be);
+    free(be);
+}
+
 int main(void) {
     test_vobsub_geometry();
+    test_pgs_picture_height();
     SUB_FORMAT_BACKEND *be = open_backend(0);
     feed(be);
     SUB_FRAME *f1 = be->render_at(be, 100);

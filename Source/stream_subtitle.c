@@ -257,6 +257,7 @@ DBG serprintf("sub int GFX->engine: video %8d  start %8d  dur %8d  [%dx%d]\r\n",
 		f->window.x,
 		f->window.y,
 		pixel_aspect,
+		s->subtitle->format == SUB_FORMAT_PGS,
 		_sub_time_to_engine( f->time ),
 		_sub_dur_to_engine( f->time, f->duration )
 	);

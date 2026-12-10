@@ -188,8 +188,12 @@ JNIEXPORT void JNICALL Java_com_archos_mediacenter_video_player_SubtitleEngine_n
     sub_engine_set_video_box(get_engine(handle), x, y, w, h);
 }
 
+JNIEXPORT void JNICALL Java_com_archos_mediacenter_video_player_SubtitleEngine_nativeSetOriginalFourThreeBox(JNIEnv *env, jobject thiz, jlong handle, jint x, jint y, jint w, jint h) {
+    sub_engine_set_video_box_for_canvas(get_engine(handle), x, y, w, h, 0, 1);
+}
+
 JNIEXPORT void JNICALL Java_com_archos_mediacenter_video_player_SubtitleEngine_nativeSetTopCroppedVideoBox(JNIEnv *env, jobject thiz, jlong handle, jint x, jint w, jint h, jint canvas_h) {
-    sub_engine_set_video_box_for_canvas(get_engine(handle), x, 0, w, h, canvas_h);
+    sub_engine_set_video_box_for_canvas(get_engine(handle), x, 0, w, h, canvas_h, 0);
 }
 
 // Reports the pixels at the bottom of the canvas bitmap subtitles must stay clear of

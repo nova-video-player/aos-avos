@@ -243,6 +243,10 @@ static void _feed_bitmap_to_engine( STREAM *s, VIDEO_FRAME *f )
 DBG serprintf("sub int GFX->engine: video %8d  start %8d  dur %8d  [%dx%d]\r\n",
 			  s->video_time, f->time, f->duration, f->window.width, f->window.height);
 
+	// DVD overlays share the source pixel aspect. Player zoom and stretch are display settings.
+	float pixel_aspect = 1.0f;
+	if( s->subtitle->format == SUB_FORMAT_DVD_GFX && s->video && s->video->aspect_n > 0 && s->video->aspect_d > 0 )
+		pixel_aspect = (float)s->video->aspect_n / s->video->aspect_d;
 	sub_engine_feed_bitmap(
 		(SUB_ENGINE*)s->sub_engine,
 		f->data[0],
@@ -252,6 +256,7 @@ DBG serprintf("sub int GFX->engine: video %8d  start %8d  dur %8d  [%dx%d]\r\n",
 		f->colorspace,
 		f->window.x,
 		f->window.y,
+		pixel_aspect,
 		_sub_time_to_engine( f->time ),
 		_sub_dur_to_engine( f->time, f->duration )
 	);

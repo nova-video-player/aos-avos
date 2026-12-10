@@ -197,7 +197,8 @@ void sub_engine_get_stats(const SUB_ENGINE *eng, SUB_ENGINE_STATS *out);
 int sub_engine_poll_and_publish(SUB_ENGINE *eng, SUB_RENDERER *r);
 void sub_engine_free_frame(SUB_FRAME *frame);                          // static global free — for internal use only
 void sub_engine_release_frame(SUB_ENGINE *eng, SUB_FRAME *frame);      // backend-aware release — use this in sub_render_gl.c
-int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, int64_t pts_ms, int64_t duration_ms);
+// pixel_aspect is the source pixel width/height for VobSub and 1 for square pixels.
+int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, float pixel_aspect, int64_t pts_ms, int64_t duration_ms);
 
 void sub_engine_set_ui_mode(SUB_ENGINE *eng, int mode);
 

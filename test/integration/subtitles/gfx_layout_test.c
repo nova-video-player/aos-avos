@@ -14,7 +14,7 @@
 
 // GFX (PGS/VobSub) placement, gfx_map_to_canvas() in gfx_layout.h.
 //
-// What must hold for a bitmap cue, whatever the video does:
+// Square-pixel cues (anamorphic DVD cues are covered in gfx_inset_test.c):
 //   - it lies fully inside the subtitle viewport, clear of the controls / system bars;
 //   - it keeps its proportions (one uniform scale) and is never enlarged beyond the plain
 //     "stream frame fits the viewport" scale;
@@ -78,7 +78,7 @@ static const VIEWPORT VP[] = {
 static const PLANE PL[] = {
     { "PGS 1920x1080",  1920, 1080 },
     { "PGS 3840x2160",  3840, 2160 },
-    { "VobSub 720x576",  720,  576 },
+    { "SD plane 720x576",  720,  576 },
 };
 static const CUE CU[] = {
     { "bottom two-line cue",   0.20f, 0.82f, 0.60f, 0.10f },

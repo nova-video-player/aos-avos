@@ -38,9 +38,8 @@ typedef struct {
     int        video_box_x, video_box_y;     // where the video's own on-screen box sits
     int        video_box_w, video_box_h;     // within the canvas (post letterbox/pillarbox/
                                               // zoom-crop/stretch), as reported by
-                                              // sub_engine_set_video_box(). NOT used to place
-                                              // the cue any more (see gfx_layout.h): kept because
-                                              // the contract still reports it.
+                                              // sub_engine_set_video_box(). A taller canvas
+                                              // allows subtitle placement in the letterbox bars.
     int        bottom_inset;                 // bottom pixels the cue must stay clear of
                                               // (controls / system bars), from
                                               // sub_engine_set_bottom_inset().
@@ -97,10 +96,7 @@ static int gfx_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params
     ctx->canvas_h     = params->video_h > 0 ? params->video_h : 1080;
     ctx->gfx_stream_w = params->real_video_w > 0 ? params->real_video_w : ctx->canvas_w;
     ctx->gfx_stream_h = params->real_video_h > 0 ? params->real_video_h : ctx->canvas_h;
-    // Until sub_engine_set_video_box() has reported an actual box, assume the video fills
-    // the canvas 1:1 -- this is today's (buggy) behavior, kept as the fallback so a track
-    // opened before Java's first box report still renders (just not correctly positioned
-    // until the first real report arrives, same as before this fix).
+    // Until Java reports the video box, assume the video fills the subtitle viewport.
     ctx->video_box_x  = params->video_box_w > 0 ? params->video_box_x : 0;
     ctx->video_box_y  = params->video_box_h > 0 ? params->video_box_y : 0;
     ctx->video_box_w  = params->video_box_w > 0 ? params->video_box_w : ctx->canvas_w;
@@ -129,7 +125,7 @@ static int gfx_feed_bitmap(SUB_FORMAT_BACKEND *be,
                            int width, int height, int pitch,
                            int colorspace,
                            int x_offset, int y_offset,
-                           int64_t pts_ms, int64_t duration_ms)
+                           float pixel_aspect, int64_t pts_ms, int64_t duration_ms)
 {
     GFX_BACKEND *ctx = (GFX_BACKEND *)be->priv;
 
@@ -172,6 +168,7 @@ static int gfx_feed_bitmap(SUB_FORMAT_BACKEND *be,
     frame->video_h        = ctx->canvas_h;
     frame->gfx_stream_w   = ctx->gfx_stream_w;
     frame->gfx_stream_h   = ctx->gfx_stream_h;
+    frame->gfx_pixel_aspect = pixel_aspect;
     frame->video_box_x    = ctx->video_box_x;
     frame->video_box_y    = ctx->video_box_y;
     frame->video_box_w    = ctx->video_box_w;
@@ -270,6 +267,7 @@ static SUB_FRAME *gfx_clone_with_geometry(const GFX_BACKEND *ctx, const SUB_FRAM
     f->duration_ms  = src->duration_ms;
     f->video_w      = ctx->canvas_w;       f->video_h      = ctx->canvas_h;
     f->gfx_stream_w = ctx->gfx_stream_w;   f->gfx_stream_h = ctx->gfx_stream_h;
+    f->gfx_pixel_aspect = src->gfx_pixel_aspect;
     f->video_box_x  = ctx->video_box_x;    f->video_box_y  = ctx->video_box_y;
     f->video_box_w  = ctx->video_box_w;    f->video_box_h  = ctx->video_box_h;
     f->gfx_inset_bottom = ctx->bottom_inset;

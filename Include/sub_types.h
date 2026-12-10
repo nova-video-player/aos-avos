@@ -149,6 +149,7 @@ typedef struct {
                                  * through that slot (see sub_format.h). SSA/SRT backends never
                                  * stamp it on a frame. */
     int         gfx_stream_h;
+    float       gfx_pixel_aspect; /* Authored pixel width/height. Zero-initialized frames use square pixels. */
     int         video_box_x;   /* NEW: where the video's own on-screen box sits within the
                                  * canvas (video_w x video_h above) -- e.g. the visible video
                                  * rect when video_w/h were extended to absorb letterbox

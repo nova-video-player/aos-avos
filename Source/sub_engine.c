@@ -858,14 +858,14 @@ void sub_engine_release_frame(SUB_ENGINE *eng, SUB_FRAME *frame) {
     sub_frame_unref(frame);
 }
 
-int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, int64_t pts_ms, int64_t duration_ms) {
+int sub_engine_feed_bitmap(SUB_ENGINE *eng, uint8_t *pixels, int width, int height, int pitch, int colorspace, int x_offset, int y_offset, float pixel_aspect, int64_t pts_ms, int64_t duration_ms) {
     if (!eng || !pixels || width <= 0 || height <= 0) return -1;
 
     pthread_mutex_lock(&eng->lock);
     SUB_FORMAT_BACKEND *backend = eng->active_backend;
     int ret = -1;
     if (backend && backend->feed_bitmap) {
-        ret = backend->feed_bitmap(backend, pixels, width, height, pitch, colorspace, x_offset, y_offset, pts_ms, duration_ms);
+        ret = backend->feed_bitmap(backend, pixels, width, height, pitch, colorspace, x_offset, y_offset, pixel_aspect, pts_ms, duration_ms);
     }
     broadcast_wake_locked(eng); // <--- WAKE THE GL THREAD
     pthread_mutex_unlock(&eng->lock);

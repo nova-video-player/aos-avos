@@ -18,6 +18,8 @@
 // when they hide), an unchanged value does nothing, and a cue that is opened or fed later still
 // gets the current value.
 #include "sub_format.h"
+#include "gfx_layout.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -53,10 +55,52 @@ static SUB_FORMAT_BACKEND *open_backend(int inset) {
 }
 static void feed(SUB_FORMAT_BACKEND *be) {
     uint8_t px[8 * 4 * 4]; memset(px, 0xFF, sizeof px);
-    be->feed_bitmap(be, px, 8, 4, 8 * 4, 0 /* any colorspace: pixels are not inspected */, 100, 900, 0, -1);   // unbounded cue
+    be->feed_bitmap(be, px, 8, 4, 8 * 4, 0 /* any colorspace: pixels are not inspected */, 100, 900, 1.0f, 0, -1);   // unbounded cue
+}
+
+static void test_vobsub_geometry(void) {
+    // Use the two-line dialogue rectangle from the 718x576 PAL episode (720x576 DVD plane).
+    static const struct {
+        const char *name;
+        int cw, ch, bx, by, bw, bh, inset, cue_y;
+        float par, x, y, w, h;
+    } cases[] = {
+        { "SHIELD Original", 1435,1080, 0,0,1435,1080, 0,458, 16.f/15, 386.65f,857.64f,661.69f,115.85f },
+        { "200% zoom", 1920,1080, -475,-540,2870,2160, 0,458, 16.f/15, 628,858.75f,664,116.25f },
+        { "200% width stretch", 1920,1080, -475,0,2870,1080, 0,458, 16.f/15, 628,858.75f,664,116.25f },
+        { "zoom with controls", 1920,1080, -475,-540,2870,2160, 180,458, 16.f/15, 628,772.95f,664,116.25f },
+        { "portrait bars off", 1080,608, 0,0,1080,608, 0,458, 64.f/45, 291,483.30f,498,65.39f },
+        { "portrait lower bar", 1080,2400, 0,896,1080,608, 0,458, 64.f/45, 185.87f,1455,708.27f,93 },
+        { "portrait upper bar", 1080,2400, 0,896,1080,608, 0,48, 64.f/45, 185.87f,840,708.27f,93 },
+        { "square pixels", 1435,1080, 0,0,1435,1080, 0,458, 1, 406.25f,858.75f,622.5f,116.25f },
+    };
+    static uint8_t pixels[332 * 62 * 4];
+    SUB_FORMAT_BACKEND *be = sub_format_gfx_create();
+    SUB_FORMAT_OPEN_PARAMS p = {.video_w = 720, .video_h = 576, .real_video_w = 720, .real_video_h = 576};
+    be->open(be, &p);
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        be->feed_bitmap(be, pixels, 332, 62, 332 * 4, 0, 194, cases[i].cue_y, cases[i].par, 0, -1);
+        // Deliver the cue before the geometry update, as happens on rotation or while paused.
+        SUB_FRAME *first = be->render_at(be, 0);
+        be->resize(be, cases[i].cw, cases[i].ch);
+        be->set_video_box(be, cases[i].bx, cases[i].by, cases[i].bw, cases[i].bh);
+        be->set_bottom_inset(be, cases[i].inset);
+        SUB_FRAME *resized = be->render_at(be, 0);
+        SUB_FRAME *f = resized ? resized : first;
+        float x, y, w, h, sx, sy;
+        gfx_map_to_canvas(f, f->events, &x, &y, &w, &h, &sx, &sy);
+        CHECK(fabsf(x - cases[i].x) < 0.02f && fabsf(y - cases[i].y) < 0.02f &&
+              fabsf(w - cases[i].w) < 0.02f && fabsf(h - cases[i].h) < 0.02f &&
+              fabsf(sx / sy - cases[i].par) < 0.001f, cases[i].name);
+        sub_frame_unref(resized);
+        sub_frame_unref(first);
+    }
+    be->close(be);
+    free(be);
 }
 
 int main(void) {
+    test_vobsub_geometry();
     SUB_FORMAT_BACKEND *be = open_backend(0);
     feed(be);
     SUB_FRAME *f1 = be->render_at(be, 100);

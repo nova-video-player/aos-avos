@@ -25,15 +25,14 @@
  * screen when the video is zoomed or cropped, the video box when subtitles may not use the
  * bars, the whole area when they may.
  *
- * Placement is decided by the viewport and the stream frame ONLY. The video's own box (zoom,
- * crop, Fit / Auto, forced aspect ratio) plays no part: a zoomed or stretched picture must not
- * enlarge a subtitle or push it off screen. Readability wins over exact alignment of the
- * authored position with the video (positioned ASS/SSA, which does follow the video, is a
- * different backend).
+ * Placement is decided by the viewport and the subtitle plane. Zoom, crop and forced video
+ * aspect ratios can change the visible viewport. Scaling subtitles with the zoomed video
+ * box itself would enlarge them or push them off screen. Positioned ASS/SSA follows the
+ * video through its own backend.
  *
- *   1. NOMINAL: the stream frame is scaled uniformly to fit inside the viewport (contain) and
- *      centred in it. The cue keeps its authored place in that frame and its authored size,
- *      scaled by that single factor -- so a cue is never stretched.
+ *   1. NOMINAL: correct for the source pixel aspect and centre the plane in the viewport.
+ *      When the viewport extends into letterbox bars, keep the authored vertical placement:
+ *      a wide DVD pixel can expand the plane horizontally, and step 2 fits the visible cue.
  *
  *   2. FIT (margins): the cue must lie inside the viewport minus a small margin on every side.
  *      A cue that does not fit is first moved (down from the top edge, in from the sides);
@@ -150,22 +149,28 @@ static inline void gfx_map_to_canvas(const SUB_FRAME *f, const SUB_EVENT *ev,
         return;
     }
 
-    // 1. nominal placement: contain-fit the stream frame in the viewport, centred.
-    float s0 = cw / fw;
-    if (ch / fh < s0) s0 = ch / fh;
-    const float ox = (cw - fw * s0) * 0.5f, oy = (ch - fh * s0) * 0.5f;
+    // 1. Correct the DVD pixel aspect before fitting. With bars enabled a width-limited
+    // anamorphic plane would otherwise shrink vertically back into the picture, undoing
+    // the extra subtitle space. Keep the original vertical extent there (see step 2).
+    const float par = f->gfx_pixel_aspect > 0.0f ? f->gfx_pixel_aspect : 1.0f;
+    const int has_bars = f->video_box_h > 0 && f->video_box_h < f->video_h;
+    const float fit_w = has_bars && par > 1.0f ? fw : fw * par;
+    float sy = cw / fit_w;
+    if (ch / fh < sy) sy = ch / fh;
+    const float sx = sy * par;
+    const float ox = (cw - fw * sx) * 0.5f, oy = (ch - fh * sy) * 0.5f;
 
     // Union of the frame's bitmap events (always including ev), nominal placement.
     GFX_BOX b;
-    b.ex = ox + ev->x * s0; b.ey = oy + ev->y * s0; b.ew = ev->w * s0; b.eh = ev->h * s0; b.k = 1.0f;
+    b.ex = ox + ev->x * sx; b.ey = oy + ev->y * sy; b.ew = ev->w * sx; b.eh = ev->h * sy; b.k = 1.0f;
     b.ux0 = b.ex;           b.uy0 = b.ey;           b.ux1 = b.ex + b.ew; b.uy1 = b.ey + b.eh;
     for (const SUB_EVENT *e = f->events; e; e = e->next) {
         if (e->kind != SUB_EVENT_BITMAP) continue;
-        const float x0 = ox + e->x * s0, y0 = oy + e->y * s0;
+        const float x0 = ox + e->x * sx, y0 = oy + e->y * sy;
         if (x0 < b.ux0) b.ux0 = x0;
         if (y0 < b.uy0) b.uy0 = y0;
-        if (x0 + e->w * s0 > b.ux1) b.ux1 = x0 + e->w * s0;
-        if (y0 + e->h * s0 > b.uy1) b.uy1 = y0 + e->h * s0;
+        if (x0 + e->w * sx > b.ux1) b.ux1 = x0 + e->w * sx;
+        if (y0 + e->h * sy > b.uy1) b.uy1 = y0 + e->h * sy;
     }
 
     // 2. the cue's fitted bounds with the controls hidden: the nominal cue fitted into the
@@ -228,7 +233,7 @@ static inline void gfx_map_to_canvas(const SUB_FRAME *f, const SUB_EVENT *ev,
     *out_y = b.ey;
     *out_w = b.ew;
     *out_h = b.eh;
-    *out_sx = *out_sy = s0 * b.k;
+    *out_sx = sx * b.k; *out_sy = sy * b.k;
 }
 
 #endif

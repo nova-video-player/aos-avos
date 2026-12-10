@@ -49,6 +49,7 @@ typedef struct {
     // that turns them into libass frame size / margins / storage size, so resize(),
     // set_video_box() and open() can never disagree about how they do it.
     int             box_x, box_y, box_w, box_h;   // 0 w/h = not reported yet
+    int             top_crop_canvas_h;
     int             real_video_w, real_video_h;
     // Height of the region PlayResY is mapped onto (the video box, NOT the canvas). This is
     // what the px -> PlayRes conversion in sync_styles() must divide by. Maintained by
@@ -680,7 +681,7 @@ static void ass_msg_cb(int level, const char *fmt, va_list va, void *data) {
 static void ssa_apply_geometry(SSA_BACKEND *ctx) {
     SSA_GEOM g = ssa_geom_compute(ctx->canvas_w, ctx->canvas_h,
                                   ctx->box_x, ctx->box_y, ctx->box_w, ctx->box_h,
-                                  ctx->real_video_w, ctx->real_video_h);
+                                  ctx->real_video_w, ctx->real_video_h, ctx->top_crop_canvas_h);
     DBG serprintf("SUB_SURFACE: libass geometry: frame %dx%d margins t=%d b=%d l=%d r=%d storage %dx%d (content %dx%d)\n",
                   g.frame_w, g.frame_h, g.margin_t, g.margin_b, g.margin_l, g.margin_r,
                   g.storage_w, g.storage_h, g.content_w, g.content_h);
@@ -725,6 +726,7 @@ static int ssa_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params
     ctx->canvas_h = params->video_h;
     ctx->box_x = params->video_box_x;  ctx->box_y = params->video_box_y;
     ctx->box_w = params->video_box_w;  ctx->box_h = params->video_box_h;
+    ctx->top_crop_canvas_h = params->top_crop_canvas_h;
     ctx->real_video_w = params->real_video_w;
     ctx->real_video_h = params->real_video_h;
 
@@ -1042,10 +1044,11 @@ static int ssa_resize(SUB_FORMAT_BACKEND *be, int canvas_w, int canvas_h) {
 // Where the video's own box sits inside the canvas (see sub_engine_set_video_box()). Until
 // this existed only the GFX backend consumed it; libass needs it to keep PlayRes scaling and
 // \pos placement tied to the video instead of the (possibly bar-extended) canvas.
-static int ssa_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h) {
+static int ssa_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h) {
     SSA_BACKEND *ctx = (SSA_BACKEND *)be->priv;
     pthread_mutex_lock(&ctx->lock);
     ctx->box_x = x; ctx->box_y = y; ctx->box_w = w; ctx->box_h = h;
+    ctx->top_crop_canvas_h = top_crop_canvas_h;
     ssa_apply_geometry(ctx);
     pthread_mutex_unlock(&ctx->lock);
     return 0;

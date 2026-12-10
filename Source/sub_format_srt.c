@@ -321,10 +321,10 @@ static void srt_free_frame(SUB_FORMAT_BACKEND *be, SUB_FRAME *frame) { ((SRT_BAC
 static int srt_resize(SUB_FORMAT_BACKEND *be, int video_w, int video_h) { return ((SRT_BACKEND *)be->priv)->ssa_backend->resize(((SRT_BACKEND *)be->priv)->ssa_backend, video_w, video_h); }
 // SRT is rendered by an inner ASS backend; the video box has to reach it too or plain-text
 // subtitles keep sizing/placing against the whole (bar-extended) canvas.
-static int srt_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h) {
+static int srt_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h) {
     SRT_BACKEND *ctx = (SRT_BACKEND *)be->priv;
     SUB_FORMAT_BACKEND *inner = ctx ? ctx->ssa_backend : NULL;
-    return (inner && inner->set_video_box) ? inner->set_video_box(inner, x, y, w, h) : 0;
+    return (inner && inner->set_video_box) ? inner->set_video_box(inner, x, y, w, h, top_crop_canvas_h) : 0;
 }
 static int srt_flush(SUB_FORMAT_BACKEND *be) { return ((SRT_BACKEND *)be->priv)->ssa_backend->flush(((SRT_BACKEND *)be->priv)->ssa_backend); }
 static int srt_close(SUB_FORMAT_BACKEND *be) {

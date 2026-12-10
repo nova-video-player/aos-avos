@@ -83,7 +83,7 @@ static void test_vobsub_geometry(void) {
         // Deliver the cue before the geometry update, as happens on rotation or while paused.
         SUB_FRAME *first = be->render_at(be, 0);
         be->resize(be, cases[i].cw, cases[i].ch);
-        be->set_video_box(be, cases[i].bx, cases[i].by, cases[i].bw, cases[i].bh);
+        be->set_video_box(be, cases[i].bx, cases[i].by, cases[i].bw, cases[i].bh, 0);
         be->set_bottom_inset(be, cases[i].inset);
         SUB_FRAME *resized = be->render_at(be, 0);
         SUB_FRAME *f = resized ? resized : first;

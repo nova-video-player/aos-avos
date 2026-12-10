@@ -87,6 +87,7 @@ typedef struct {
                                      * (with video_box_w/h below also 0) means "not yet
                                      * known, assume the video fills the canvas 1:1". */
     int video_box_w, video_box_h;
+    int top_crop_canvas_h;  /* Expected viewport height for projector-mode vertical overflow. */
     int bottom_inset;              /* GFX only: see set_bottom_inset() below. 0 = none. */
     int gfx_vpos;                  /* GFX only: see set_gfx_position() below. 0 = none. */
     int gfx_scale;                 /* GFX only: see set_gfx_scale() below. 0 (unset) = 100. */
@@ -233,7 +234,7 @@ struct SUB_FORMAT_BACKEND {
     SUB_FRAME *(*render_at)(SUB_FORMAT_BACKEND *be, int64_t pts_ms);
     void (*free_frame)(SUB_FORMAT_BACKEND *be, SUB_FRAME *frame);
     int  (*resize)    (SUB_FORMAT_BACKEND *be, int video_w, int video_h);
-    int  (*set_video_box)(struct SUB_FORMAT_BACKEND *be, int x, int y, int w, int h); /* NEW, optional */
+    int  (*set_video_box)(struct SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h); /* NEW, optional */
     int  (*set_bottom_inset)(struct SUB_FORMAT_BACKEND *be, int px);                    /* optional */
     int  (*set_gfx_position)(struct SUB_FORMAT_BACKEND *be, int value);                   /* optional */
     int  (*set_gfx_scale)(struct SUB_FORMAT_BACKEND *be, int percent);                    /* optional */

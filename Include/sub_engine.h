@@ -136,6 +136,8 @@ void sub_engine_surface_resized(SUB_ENGINE *eng, int width, int height);
 // (currently just GFX -- SSA/SRT have no use for this yet). Safe to call at any time,
 // including before a track is open.
 void sub_engine_set_video_box(SUB_ENGINE *eng, int x, int y, int w, int h);
+// Top-aligned projector overflow is valid only for the reported canvas height.
+void sub_engine_set_video_box_for_canvas(SUB_ENGINE *eng, int x, int y, int w, int h, int top_crop_canvas_h);
 
 // Reports how many pixels at the bottom of the subtitle canvas a bitmap cue (PGS/VobSub)
 // must stay clear of: the playback controls while they are shown, or the system bottom area

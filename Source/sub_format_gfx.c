@@ -364,7 +364,8 @@ static int gfx_resize(SUB_FORMAT_BACKEND *be, int canvas_w, int canvas_h) {
 // symmetric screen resize) and the box can change without the canvas
 // resizing (e.g. margins preference flipped without rotating).
 // ---------------------------------------------------------------------------
-static int gfx_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h) {
+static int gfx_set_video_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h) {
+    (void)top_crop_canvas_h;
     GFX_BACKEND *ctx = (GFX_BACKEND *)be->priv;
     ctx->video_box_x = x;
     ctx->video_box_y = y;

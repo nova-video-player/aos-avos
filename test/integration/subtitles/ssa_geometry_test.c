@@ -82,8 +82,8 @@ static void check(const char *what, int got, int want) {
 // on a frame that IS the video box (no bars), shifted by the box origin.
 static void scenario(const char *name, int cw, int ch, int bx, int by, int bw, int bh, int rw, int rh) {
     printf("\n== %s   canvas %dx%d  box (%d,%d) %dx%d  coded %dx%d\n", name, cw, ch, bx, by, bw, bh, rw, rh);
-    SSA_GEOM g   = ssa_geom_compute(cw, ch, bx, by, bw, bh, rw, rh);
-    SSA_GEOM ref = ssa_geom_compute(g.content_w, g.content_h, 0, 0, g.content_w, g.content_h, rw, rh);
+    SSA_GEOM g   = ssa_geom_compute(cw, ch, bx, by, bw, bh, rw, rh, 0);
+    SSA_GEOM ref = ssa_geom_compute(g.content_w, g.content_h, 0, 0, g.content_w, g.content_h, rw, rh, 0);
     printf("   -> margins t=%d b=%d l=%d r=%d  content %dx%d  storage %dx%d\n",
            g.margin_t, g.margin_b, g.margin_l, g.margin_r, g.content_w, g.content_h, g.storage_w, g.storage_h);
 
@@ -113,21 +113,21 @@ static void scenario(const char *name, int cw, int ch, int bx, int by, int bw, i
 }
 
 
-// Video box taller than the visible canvas (player clips the canvas, box is centered, negative y).
+// Video box taller than the visible canvas, either centred or top-aligned.
 //  - ORDINARY dialogue must look exactly like it does on a plain visible-screen canvas: same size,
 //    same place, fully inside the frame.
 //  - \pos / \move events must keep their mapping to the VIDEO: identical to a render on a frame
 //    that IS the whole box, shifted up by the clipped amount.
-static void overflow_scenario(const char *name, int cw, int ch, int bw, int bh, int rw, int rh) {
-    int by = (ch - bh) / 2;                         // negative
+static void overflow_scenario(const char *name, int cw, int ch, int bw, int bh, int rw, int rh, int top_aligned) {
+    int by = top_aligned ? 0 : (ch - bh) / 2;
     printf("\n== %s   canvas %dx%d  box (0,%d) %dx%d  coded %dx%d\n", name, cw, ch, by, bw, bh, rw, rh);
-    SSA_GEOM g      = ssa_geom_compute(cw, ch, 0, by, bw, bh, rw, rh);
-    SSA_GEOM screen = ssa_geom_compute(cw, ch, 0, 0, cw, ch, rw, rh);          // plain visible screen
-    SSA_GEOM boxref = ssa_geom_compute(bw, bh, 0, 0, bw, bh, rw, rh);          // frame == whole box
+    SSA_GEOM g      = ssa_geom_compute(cw, ch, 0, by, bw, bh, rw, rh, top_aligned ? ch : 0);
+    SSA_GEOM screen = ssa_geom_compute(cw, ch, 0, 0, cw, ch, rw, rh, 0);          // plain visible screen
+    SSA_GEOM boxref = ssa_geom_compute(bw, bh, 0, 0, bw, bh, rw, rh, 0);          // frame == whole box
     printf("   -> margins t=%d b=%d l=%d r=%d  content %dx%d layout_h %d (screen layout_h %d)\n",
            g.margin_t, g.margin_b, g.margin_l, g.margin_r, g.content_w, g.content_h, g.layout_h, screen.layout_h);
-    check("overflow accepted (negative top margin)", g.margin_t == by, 1);
-    check("overflow accepted (negative bottom margin)", g.margin_b == by, 1);
+    check("overflow accepted (top margin)", g.margin_t == by, 1);
+    check("overflow accepted (negative bottom margin)", g.margin_b, ch - bh - by);
     check("layout_h is the visible height",           g.layout_h, ch);
 
     const char *reg[] = { HDR(1920,1080,"yes",0) EV("HHHH"), HDR(1280,720,"yes",0) EV("HHHH"),
@@ -149,6 +149,10 @@ static void overflow_scenario(const char *name, int cw, int ch, int bw, int bh, 
         BB a = render(&g, pos[i]), r = render(&boxref, pos[i]);
         printf("   \\pos #%u      ink %3dx%-3d @(%4d,%4d)   box-ref %3dx%-3d @(%4d,%4d)  (+margin_t %d)\n", i,
                a.x1 - a.x0 + 1, a.y1 - a.y0 + 1, a.x0, a.y0, r.x1 - r.x0 + 1, r.y1 - r.y0 + 1, r.x0, r.y0, g.margin_t);
+        if (r.y0 + by >= ch || r.y1 + by < 0) {
+            check("pos: cue outside the visible video is clipped", a.n, 0);
+            continue;
+        }
         check("pos: ink width  == box ref",  a.x1 - a.x0 + 1, r.x1 - r.x0 + 1);
         check("pos: ink height == box ref",  a.y1 - a.y0 + 1, r.y1 - r.y0 + 1);
         check("pos: x == box ref",           a.x0, r.x0);
@@ -165,9 +169,9 @@ static void overflow_scenario(const char *name, int cw, int ch, int bw, int bh, 
 static void overflow_x_scenario(const char *name, int cw, int ch, int bw, int bh, int rw, int rh) {
     int bx = (cw - bw) / 2;                         // negative
     printf("\n== %s   canvas %dx%d  box (%d,0) %dx%d  coded %dx%d\n", name, cw, ch, bx, bw, bh, rw, rh);
-    SSA_GEOM g      = ssa_geom_compute(cw, ch, bx, 0, bw, bh, rw, rh);
-    SSA_GEOM screen = ssa_geom_compute(cw, ch, 0, 0, cw, ch, rw, rh);
-    SSA_GEOM boxref = ssa_geom_compute(bw, bh, 0, 0, bw, bh, rw, rh);
+    SSA_GEOM g      = ssa_geom_compute(cw, ch, bx, 0, bw, bh, rw, rh, 0);
+    SSA_GEOM screen = ssa_geom_compute(cw, ch, 0, 0, cw, ch, rw, rh, 0);
+    SSA_GEOM boxref = ssa_geom_compute(bw, bh, 0, 0, bw, bh, rw, rh, 0);
     printf("   -> margins l=%d r=%d t=%d b=%d  content %dx%d layout_h %d (screen layout_h %d)\n",
            g.margin_l, g.margin_r, g.margin_t, g.margin_b, g.content_w, g.content_h, g.layout_h, screen.layout_h);
     check("overflow accepted (negative left margin)",  g.margin_l == bx, 1);
@@ -203,7 +207,7 @@ int main(void) {
     // Font sanity: every comparison below is "ink == reference ink", which two EMPTY renders also
     // satisfy. Prove the font works first so a missing font fails loudly instead of passing vacuously.
     {
-        SSA_GEOM g = ssa_geom_compute(1920, 1080, 0, 0, 1920, 1080, 1920, 1080);
+        SSA_GEOM g = ssa_geom_compute(1920, 1080, 0, 0, 1920, 1080, 1920, 1080, 0);
         BB b = render(&g, HDR(1920,1080,"yes",0) EV("HHHH"));
         check("test font renders glyphs (is a usable font available? see HOST_TEST_FONT in TEST.md)", b.n > 0, 1);
         if (fails) { printf("\nSOME CHECKS FAILED (%d failed checks)\n", fails); return 1; }
@@ -215,8 +219,14 @@ int main(void) {
     scenario("landscape, video fills canvas",          1920, 1080, 0, 0, 1920, 1080, 1920, 1080);
     scenario("4:3 video on 16:9 TV (pillarbox only)",  1440, 1080, 0, 0, 1440, 1080, 1440, 1080);
     scenario("tablet portrait, 21:9 video",            1600, 2560, 0, 1015, 1600, 686, 2560, 1080);
-    overflow_scenario("Fit width overflow: 16:9 w/ baked bars on 2404x1080", 2404, 1080, 2404, 1352, 3840, 2160);
-    overflow_scenario("Fit width overflow, small phone",                      1920, 1080, 1920, 1200, 3840, 2160);
+    overflow_scenario("Fit width overflow: 16:9 w/ baked bars on 2404x1080", 2404, 1080, 2404, 1352, 3840, 2160, 0);
+    overflow_scenario("Fit width overflow, small phone",                      1920, 1080, 1920, 1200, 3840, 2160, 0);
+    scenario("projector 2.39:1 with lower bar", 1920, 1080, 0, 0, 1920, 803, 718, 576);
+    overflow_scenario("projector Fit width crop", 1920, 1080, 1920, 1440, 1440, 1080, 1);
+    check("unmarked top overflow falls back", ssa_geom_compute(1920,1080,0,0,1920,1440,1440,1080,0).margin_b, 0);
+    check("stale projector height falls back", ssa_geom_compute(1920,1080,0,0,1920,1440,1440,1080,720).margin_b, 0);
+    check("old projector box in taller canvas falls back",
+          ssa_geom_compute(1920,1600,0,0,1920,1440,1440,1080,1080).content_h, 1600);
     overflow_x_scenario("Portrait Fit: 16:9 on 1080x2400",                    1080, 2400, 4267, 2400, 1920, 1080);
     overflow_x_scenario("Portrait Fit: 21:9 on 1080x2400",                    1080, 2400, 5736, 2400, 2560, 1080);
     printf("\n-- degenerate / transient inputs (must not produce negative margins or crash) --\n");

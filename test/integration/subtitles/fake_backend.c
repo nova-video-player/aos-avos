@@ -146,7 +146,8 @@ static int fake_resize(SUB_FORMAT_BACKEND *be, int w, int h) {
     pthread_mutex_lock(&g_m); g_cw = w; g_ch = h; pthread_mutex_unlock(&g_m);
     return 0;
 }
-static int fake_set_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h) {
+static int fake_set_box(SUB_FORMAT_BACKEND *be, int x, int y, int w, int h, int top_crop_canvas_h) {
+    (void)top_crop_canvas_h;
     (void)be; INC(g_boxes);
     pthread_mutex_lock(&g_m); g_bx = x; g_by = y; g_bw = w; g_bh = h; pthread_mutex_unlock(&g_m);
     return 0;

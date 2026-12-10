@@ -63,7 +63,8 @@ typedef struct {
  * Overflow: when the video is scaled past the screen and cropped ("Fit width" on a wide phone
  * overflows vertically; Fit / Auto in portrait overflows horizontally), the player clips the
  * canvas to the visible screen and reports a box that is larger than it on that axis, centered,
- * with a negative x or y. Mapping that to negative libass margins makes libass scale PlayRes
+ * with a negative x or y. In projector mode a vertical crop is anchored at the top and the
+ * reported crop height identifies its canvas. Mapping the crop to negative libass margins makes libass scale PlayRes
  * and place \pos / \move against the video (the picture keeps its alignment with signs and
  * typesetting), while ordinary dialogue, which use_margins places against the frame, stays
  * inside the visible area. Per axis, the box must either lie inside the canvas, or COVER it
@@ -75,7 +76,7 @@ typedef struct {
 
 static inline int ssa_geom_axis_ok(int pos, int size, int frame) {
     if (pos >= 0 && pos + size <= frame) return 1;                       // inside
-    // Overflow: the box covers the canvas and is CENTERED on it (the player always centres the
+    // Overflow: the box covers the canvas and is CENTERED on it (the normal layout centres the
     // video in the subtitle canvas), within a couple of pixels of integer rounding. The
     // symmetry is what rejects a stale box from before a rotation.
     int off = 2 * pos + size - frame;
@@ -85,14 +86,18 @@ static inline int ssa_geom_axis_ok(int pos, int size, int frame) {
 
 static inline SSA_GEOM ssa_geom_compute(int canvas_w, int canvas_h,
                                         int box_x, int box_y, int box_w, int box_h,
-                                        int real_w, int real_h) {
+                                        int real_w, int real_h, int top_crop_canvas_h) {
     SSA_GEOM g;
     g.frame_w = canvas_w > 0 ? canvas_w : 1920;
     g.frame_h = canvas_h > 0 ? canvas_h : 1080;
 
+    // A projector crops the bottom of a top-aligned video. Only accept that asymmetric
+    // overflow for the exact canvas height reported with the box; resize arrives separately.
+    int top_crop = top_crop_canvas_h > 0 && top_crop_canvas_h == canvas_h && box_y == 0 &&
+                   box_h > g.frame_h && (long long)box_h <= (long long)g.frame_h * SSA_GEOM_MAX_OVERFLOW;
     int fits = box_w > 0 && box_h > 0 &&
                ssa_geom_axis_ok(box_x, box_w, g.frame_w) &&
-               ssa_geom_axis_ok(box_y, box_h, g.frame_h);
+               (top_crop_canvas_h ? top_crop : ssa_geom_axis_ok(box_y, box_h, g.frame_h));
     if (!fits) { box_x = 0; box_y = 0; box_w = g.frame_w; box_h = g.frame_h; }
 
     g.margin_l = box_x;

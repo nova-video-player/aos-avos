@@ -1,12 +1,14 @@
 <SAMI>
 <HEAD>
 <STYLE>
+/* #Source { color: silver; } */
+#SourceNote { color: white; }
 .en {Name:English;lang:en;}
 .fr {lang:fr-FR; color:white;
  Name:"French captions";}
 </STYLE>
 </HEAD>
-<BODY><SYNC Start='100'><P>Everyone
+<BODY><SYNC Start='100'><P ID=Source>Everyone
 <SYNC
  Start = "1000"><P title="1 > 0" class=en>one<BR>two<br/>three<Br />four<P
  Class='fr'>Bonjour

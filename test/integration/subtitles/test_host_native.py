@@ -554,7 +554,7 @@ class HostNativeTests(HostTestCase):
         """Check SAMI language selection, cue timing, entity decoding and empty-track cleanup."""
         self.build_and_run('smi_parse_error_test.c', ('Source/sub_format_srt.c', HOST + 'stubs.c'),
                            pkgs=['libass', 'libxml-2.0', 'libavutil'],
-                           args=(str(HERE / 'sami' / 'classes.smi'), str(HERE / 'sami' / 'paragraphs.smi')), needs_font=False,
+                           args=tuple(str(HERE / 'sami' / name) for name in ('classes.smi', 'paragraphs.smi', 'source.smi')), needs_font=False,
                            flags=('-Wno-sign-compare', '-Wno-unused-parameter', '-Wno-pointer-sign',
                                   '-Wno-unused-but-set-variable', '-Wno-missing-field-initializers'))
 

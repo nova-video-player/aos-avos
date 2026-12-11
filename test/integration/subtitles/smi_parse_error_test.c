@@ -243,9 +243,40 @@ static int check_menu(char *path, const char *second_id, const char *second_name
 	return ok;
 }
 
+static int check_sources(char *path, const char *language, SUB_FORMAT_BACKEND *be)
+{
+	const char *english[] = {"Steed", "Steed\\NListen.", "Steed\\NListen. Again.", NULL,
+	                         "Steed\\NFootsteps.", "Mrs Peel\\NCome in.", "Quiet.", "Radio\\NNews.", "Radio\\NWeather."};
+	const char *french[] = {"La radio", "La radio\\NÉcoutez.", "La radio\\NÉcoutez. Encore.", NULL,
+	                        "La radio\\NFootsteps.", NULL, NULL, "Radio\\NNews.", "Radio\\NWeather."};
+	const char **expected = !strcmp(language, "en") ? english : french;
+	subt_orig subs = {.filename = path, .default_language = astrdup(language), .utf8 = 1};
+	uni_sub *parsed = parse_SMI(&subs, 0);
+	int ok = parsed != NULL;
+	// Enter each interval independently, backwards, as a seek into an already parsed track would.
+	sub_line *line = parsed ? parsed->last : NULL;
+	for (int i = 8; i >= 0 && ok; i--) {
+		int start = (i + 1) * 1000;
+		if (!expected[i]) {
+			ok = !line || line->end <= start;
+			continue;
+		}
+		expected_text = expected[i];
+		ok = line && line->start == start && line->end == start + (i == 8 ? 10000 : 1000) &&
+		     be->feed_sami(be, (const uint8_t *)line->top, strlen(line->top), start, line->end - start) == 0;
+		if (line) line = line->prev;
+	}
+	ok = ok && !line;
+	printf("%s SAMI source labels %s\n", ok ? "ok" : "FAIL", language);
+	subtitle_clean_error(parsed);
+	afree(parsed);
+	free_header(&subs);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
-	if (argc != 3) return 1;
+	if (argc != 4) return 1;
 	int ok = check_menu(argv[1], "en-US", "American English", "en-US");
 	ok &= check_menu(argv[2], "fr", "French captions", "fr-FR");
 	ok &= check_paragraphs(argv[2], "en");
@@ -272,6 +303,8 @@ int main(int argc, char **argv)
 	ok &= check_language(argv[1], "en", be);
 	ok &= check_language(argv[1], "en-US", be);
 	ok &= check_language(argv[1], "el", be);
+	ok &= check_sources(argv[3], "en", be);
+	ok &= check_sources(argv[3], "fr", be);
 	expected_text = "&quot;";
 	ok &= be->feed(be, (const uint8_t *)expected_text, strlen(expected_text), 0, 1000) == 0;
 	be->close(be);

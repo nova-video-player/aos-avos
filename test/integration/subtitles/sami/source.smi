@@ -1,0 +1,23 @@
+<SAMI>
+<!-- Copyright 2026 Courville Software
+     SPDX-License-Identifier: Apache-2.0 -->
+<HEAD>
+<STYLE><!--
+.en { Name: English; lang: en; }
+.fr { Name: French; lang: fr; }
+#Source { color: silver; }
+--></STYLE>
+</HEAD>
+<BODY>
+<SYNC Start=1000><P Class=en ID=Source><IMG SRC="speaker.gif">Steed
+<P id='SOURCE' class=fr>La radio
+<SYNC Start=2000><P Class=en>Listen.<P Class=fr>Écoutez.
+<SYNC Start=3000><Class=en> Again.<Class=fr> Encore.
+<SYNC Start=4000><P>&nbsp;
+<SYNC Start=5000><P>Footsteps.
+<SYNC Start=6000><P Class=en>Come in.<P ID=Source Class=en>Mrs Peel
+<SYNC Start=7000><P Class=en ID=Source>&nbsp;<P Class=en>Quiet.
+<SYNC Start=8000><P ID=Source>Radio<P>News.
+<SYNC Start=9000><P>Weather.
+</BODY>
+</SAMI>

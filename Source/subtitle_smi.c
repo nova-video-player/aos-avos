@@ -129,7 +129,7 @@ static int is_tag(const char *tag, const char *name)
 }
 
 // Only called on structural tags, whose original bytes are not needed for rendering.
-static char *attribute(char *tag, const char *key)
+static char *find_attribute(char *tag, const char *key, size_t *size)
 {
 	char *p = tag + 1;
 	if (strncasecmp(p, "class=", 6)) p += strcspn(p, " \t\r\n>");
@@ -150,12 +150,50 @@ static char *attribute(char *tag, const char *key)
 			p += strcspn(p, " \t\r\n/>");
 		}
 		if (len == strlen(key) && !strncasecmp(name, key, len)) {
-			*p = 0;
+			*size = p - value;
 			return value;
 		}
 		if (quote && *p) p++;
 	}
 	return NULL;
+}
+
+static char *attribute(char *tag, const char *key)
+{
+	size_t size;
+	char *value = find_attribute(tag, key, &size);
+	if (value) value[size] = 0;
+	return value;
+}
+
+static int source_id(char *tag)
+{
+	size_t size;
+	char *id = find_attribute(tag, "id", &size);
+	return id && size == 6 && !strncasecmp(id, "source", size);
+}
+
+// SAMI activates the speaker line with a #Source rule in the STYLE block.
+static int defines_source(char *css)
+{
+	if (!strncmp(css, "<!--", 4)) css += 4;
+	while (*css) {
+		css += strspn(css, " \t\r\n");
+		if (!strncmp(css, "/*", 2)) {
+			char *end = strstr(css + 2, "*/");
+			if (!end) break;
+			css = end + 2;
+			continue;
+		}
+		if (!strncasecmp(css, "#source", 7)) {
+			char *after = css + 7;
+			if (after[strspn(after, " \t\r\n")] == '{') return 1;
+		}
+		char *end = strchr(css, '}');
+		if (!end) break;
+		css = end + 1;
+	}
+	return 0;
 }
 
 static int matches_class(const char *id, const char *language)
@@ -379,28 +417,61 @@ static sub_coding_style **info_SMI(FILE *file, int *count, uint32_t *palette, in
 	return styles;
 }
 
-static void finish_paragraph(AVBPrint *paragraph, AVBPrint *cue)
+// Each language is parsed separately. The source survives a SYNC, while
+// dialogue and an explicit source update belong to one timed interval.
+struct smi_caption {
+	AVBPrint dialogue;
+	AVBPrint source;
+	int in_source;
+	int source_changed;
+	const char *previous_dialogue;
+};
+
+static void finish_paragraph(AVBPrint *paragraph, struct smi_caption *caption)
 {
+	AVBPrint *target = caption->in_source ? &caption->source : &caption->dialogue;
 	char *s = trim(paragraph->str);
+	if (caption->in_source) {
+		av_bprint_clear(target);
+		caption->source_changed = 1;
+		caption->in_source = 0;
+	}
 	if (visible_paragraph(s)) {
-		if (cue->len) av_bprintf(cue, "\\N");
-		av_bprintf(cue, "%s", s);
+		if (target->len) av_bprintf(target, "\\N");
+		av_bprintf(target, "%s", s);
 	}
 	av_bprint_clear(paragraph);
 }
 
-static void finish_cue(uni_sub *out, AVBPrint *cue, int start, int end)
+static int finish_cue(uni_sub *out, struct smi_caption *caption, int start, int end)
 {
-	if (start >= 0 && cue->len) {
+	AVBPrint *cue = &caption->dialogue, *source = &caption->source;
+	if (!av_bprint_is_complete(cue) || !av_bprint_is_complete(source)) return 0;
+	if (start >= 0 && (cue->len || (caption->source_changed && source->len))) {
+		int separator = source->len && cue->len ? 2 : 0;
+		size_t prefix = (size_t)source->len + separator;
+		if (prefix + cue->len >= cue->size_max) return 0;
 		sub_line *line = acalloc(1, sizeof(*line));
+		if (!line) return 0;
+		line->top = amalloc(prefix + cue->len + 1);
+		if (!line->top) {
+			afree(line);
+			return 0;
+		}
 		line->start = start;
 		// A cue is terminated by the next authored SYNC, even in files
 		// where a subsequent cue starts before this one has cleared.
 		line->end = end >= 0 ? end : (int)FFMIN((int64_t)start + 10000, INT_MAX);
-		line->top = astrdup(cue->str);
+		memcpy(line->top, source->str, source->len);
+		if (separator) memcpy(line->top + source->len, "\\N", separator);
+		memcpy(line->top + prefix, cue->str, cue->len + 1);
+		// Continuations append to dialogue alone, even if the speaker changes.
+		caption->previous_dialogue = line->top + prefix;
 		store_title(out, line);
 	}
 	av_bprint_clear(cue);
+	caption->source_changed = 0;
+	return 1;
 }
 
 static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
@@ -423,14 +494,17 @@ static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
 	}
 
 	uni_sub *out = acalloc(1, sizeof(*out));
-	AVBPrint token, paragraph, cue;
+	AVBPrint token, paragraph;
+	struct smi_caption caption = {0};
 	av_bprint_init(&token, 256, AV_BPRINT_SIZE_UNLIMITED);
 	av_bprint_init(&paragraph, 256, AV_BPRINT_SIZE_UNLIMITED);
 	// The text backend reserves six bytes per input byte plus its ASS prefix.
-	av_bprint_init(&cue, 256, (INT_MAX - 160) / 6);
+	av_bprint_init(&caption.dialogue, 256, (INT_MAX - 160) / 6);
+	av_bprint_init(&caption.source, 128, caption.dialogue.size_max);
 	smi_seek_start(file);
 	int body = 0, start = -1, selected = 0;
 	int in_params = 0, length = -1, milliseconds = 1;
+	int in_style = 0, has_source = 0, ok = 1;
 	while (next_token(file, &token) && av_bprint_is_complete(&token)) {
 		char *s = token.str;
 		if (!body) {
@@ -438,44 +512,53 @@ static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
 			if (is_tag(s, "samiparam")) in_params = 1;
 			else if (is_tag(s, "/samiparam")) in_params = 0;
 			else if (in_params) read_timing_params(s, &length, &milliseconds);
+			else if (is_tag(s, "style")) in_style = 1;
+			else if (is_tag(s, "/style")) in_style = 0;
+			else if (in_style && !has_source) has_source = defines_source(s);
 		} else if (is_tag(s, "/body") || is_tag(s, "/sami")) {
 			break;
 		} else if (is_tag(s, "sync")) {
 			int next = sync_start(s);
-			finish_paragraph(&paragraph, &cue);
-			finish_cue(out, &cue, start, next);
+			finish_paragraph(&paragraph, &caption);
+			ok = finish_cue(out, &caption, start, next);
+			if (!ok) break;
 			start = next;
 			selected = start >= 0;
 		} else if (is_tag(s, "p")) {
-			finish_paragraph(&paragraph, &cue);
+			finish_paragraph(&paragraph, &caption);
+			int speaker = has_source && source_id(s);
 			char *id = attribute(s, "class");
 			selected = start >= 0 && matches_class(id, language);
+			caption.in_source = selected && speaker;
 		} else if (!strncasecmp(s, "<class=", 7)) {
 			// A continuation updates the visible paragraph at this timestamp.
 			// Keep its earlier interval intact for seeks before the update.
+			if (caption.in_source) finish_paragraph(&paragraph, &caption);
 			selected = start >= 0 && matches_class(attribute(s, "class"), language);
-			if (selected && out->last && out->last->end == start)
-				av_bprintf(&paragraph, "%s", out->last->top);
+			if (selected && caption.previous_dialogue && out->last->end == start)
+				av_bprintf(&paragraph, "%s", caption.previous_dialogue);
 		} else if (is_tag(s, "/p") || is_tag(s, "/sync")) {
-			finish_paragraph(&paragraph, &cue);
+			finish_paragraph(&paragraph, &caption);
 			selected = 0;
 		} else if (selected && is_tag(s, "br")) {
 			av_bprintf(&paragraph, "\\N");
-		} else if (selected && strncmp(s, "<!", 2)) {
+		} else if (selected && strncmp(s, "<!", 2) && !(caption.in_source && is_tag(s, "img"))) {
 			append_text(&paragraph, s, subs->utf8);
 		}
-		if (!av_bprint_is_complete(&paragraph) || !av_bprint_is_complete(&cue)) break;
+		if (!av_bprint_is_complete(&paragraph) || !av_bprint_is_complete(&caption.dialogue) ||
+		    !av_bprint_is_complete(&caption.source)) break;
 	}
-	int ok = !ferror(file) && av_bprint_is_complete(&token) &&
-		av_bprint_is_complete(&paragraph) && av_bprint_is_complete(&cue);
+	ok = ok && !ferror(file) && av_bprint_is_complete(&token) &&
+		av_bprint_is_complete(&paragraph) && av_bprint_is_complete(&caption.dialogue) && av_bprint_is_complete(&caption.source);
 	if (ok) {
-		finish_paragraph(&paragraph, &cue);
+		finish_paragraph(&paragraph, &caption);
 		// Length is an absolute end time in TimeStamp units (milliseconds by default).
-		finish_cue(out, &cue, start, milliseconds && length > start ? length : -1);
+		ok = finish_cue(out, &caption, start, milliseconds && length > start ? length : -1);
 	}
 	av_bprint_finalize(&token, NULL);
 	av_bprint_finalize(&paragraph, NULL);
-	av_bprint_finalize(&cue, NULL);
+	av_bprint_finalize(&caption.dialogue, NULL);
+	av_bprint_finalize(&caption.source, NULL);
 	fclose(file);
 	if (ok && out->first) return out;
 	subtitle_clean_error(out);

@@ -94,15 +94,6 @@ char *subtitle_clean_formatter(char *line, int clean_tags)
 
 #include "../../Source/subtitle_smi.c"
 
-/* Header shared by the empty-body cases. */
-static const char *HEADER =
-	"<SAMI>\n"
-	"<HEAD>\n"
-	"<TITLE>t</TITLE>\n"
-	".ENCC {Name:English; lang:en-US;}\n"
-	"</HEAD>\n"
-	"<BODY>\n";
-
 static void free_header(subt_orig *subs)
 {
 	for (unsigned int i = 0; i < subs->lan_count; ++i) {
@@ -117,7 +108,7 @@ static void free_header(subt_orig *subs)
 	afree(subs->default_language);
 }
 
-static int parse_file(const char *tail, const char *what)
+static int check_document(const char *header, const char *body, int expected_end)
 {
 	char path[] = "/tmp/avos-smi-XXXXXX";
 	int fd = mkstemp(path);
@@ -132,8 +123,7 @@ static int parse_file(const char *tail, const char *what)
 		remove(path);
 		return 0;
 	}
-	fputs(HEADER, file);
-	fputs(tail, file);
+	fprintf(file, "<SAMI>\n<HEAD>%s</HEAD>\n<BODY>\n%s", header, body);
 	fclose(file);
 
 	subt_orig subs;
@@ -142,9 +132,10 @@ static int parse_file(const char *tail, const char *what)
 	uni_sub *parsed = parse_SMI(&subs, 0);
 	remove(path);
 
-	int ok = parsed == NULL;
+	int ok = expected_end < 0 ? !parsed : parsed && parsed->last && parsed->last->end == expected_end;
+	if (!ok)
+		fprintf(stderr, "Unexpected final cue for header [%s], expected %d ms\n", header, expected_end);
 	if (parsed) {
-		fprintf(stderr, "FAIL: %s returned a record\n", what);
 		subtitle_clean_error(parsed);
 		afree(parsed);
 	}
@@ -259,10 +250,22 @@ int main(int argc, char **argv)
 	ok &= check_menu(argv[2], "fr", "French captions", "fr-FR");
 	ok &= check_paragraphs(argv[2], "en");
 	ok &= check_paragraphs(argv[2], "fr");
-	ok &= parse_file("", "EOF after <BODY>");            /* CLEAN_ERROR */
-	ok &= parse_file("</BODY>\n", "empty <BODY></BODY>"); /* success, no cues */
+	ok &= check_document("", "", -1);
+	ok &= check_document("", "</BODY>\n", -1);
 	if (ok)
 		printf("ok parse_SMI frees the empty record on both exits\n");
+	const char *last = "<SYNC Start=1000><P>Last";
+	ok &= check_document("<SAMIParam><!--\r\nTimeStamp=ms\r\nlEnGtH = \"2500\"\r\n--></SAMIParam>", last, 2500);
+	ok &= check_document("<SAMIParam>Length=30000</SAMIParam>", last, 30000);
+	ok &= check_document("<SAMIParam>Length=30000</SAMIParam>",
+	                     "<SYNC Start=1000><P>Last<SYNC Start=2000><P>&nbsp;", 2000);
+	ok &= check_document("<TITLE>Length=2500</TITLE>", last, 11000);
+	ok &= check_document("<SAMIParam>Media=\"clip.avi\", \"Clip Length=2500 audio.wav\"</SAMIParam>", last, 11000);
+	ok &= check_document("<SAMIParam>Length=2500 TimeStamp=Frame</SAMIParam>", last, 11000);
+	ok &= check_document("<SAMIParam>Length=2500ms</SAMIParam>", last, 11000);
+	ok &= check_document("<SAMIParam>Length=\"2500\"ms</SAMIParam>", last, 11000);
+	ok &= check_document("<SAMIParam>Length=2147483648</SAMIParam>", last, 11000);
+	ok &= check_document("<SAMIParam>Length=1000</SAMIParam>", last, 11000);
 	SUB_FORMAT_BACKEND *be = sub_format_srt_create();
 	SUB_FORMAT_OPEN_PARAMS params = {0};
 	if (be->open(be, &params) != 0) return 1;

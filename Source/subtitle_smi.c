@@ -164,13 +164,65 @@ static int matches_class(const char *id, const char *language)
 	return !id || !strcmp(id, language);
 }
 
-static int sync_start(char *tag)
+static int parse_milliseconds(const char *value)
 {
-	char *value = attribute(tag, "start");
 	if (!value || !isdigit((unsigned char)*value)) return -1;
 	char *end;
 	long long ms = strtoll(value, &end, 10);
 	return *end || ms > INT_MAX ? -1 : (int)ms;
+}
+
+static int sync_start(char *tag)
+{
+	return parse_milliseconds(attribute(tag, "start"));
+}
+
+// SAMIParam contains key=value assignments, often wrapped in an HTML comment.
+// Consume whole quoted values so that, for example, a media title containing
+// "Length=..." cannot supply the document duration.
+static void read_timing_params(char *s, int *length, int *milliseconds)
+{
+	if (!strncmp(s, "<!--", 4)) {
+		s += 4;
+		char *end = strstr(s, "-->");
+		if (!end) return;
+		*end = 0;
+	} else if (*s == '<') {
+		return;
+	}
+	while (*s) {
+		s += strspn(s, " \t\r\n;,");
+		if (!*s) break;
+		char *key = s;
+		size_t n = strcspn(s, "= \t\r\n;,");
+		s += n;
+		s += strspn(s, " \t\r\n");
+		if (*s == '=') {
+			s++;
+			s += strspn(s, " \t\r\n");
+		} else {
+			// Media may list a second quoted filename after a comma.
+			n = 0;
+			s = key;
+		}
+		char quote = (*s == '"' || *s == '\'') ? *s++ : 0;
+		char *value = s;
+		if (quote) {
+			s = strchr(s, quote);
+			if (!s) return;
+			if (s[1] && !strchr(" \t\r\n;,", s[1])) {
+				s += strcspn(s, " \t\r\n;,");
+				continue;
+			}
+		} else {
+			s += strcspn(s, " \t\r\n;,");
+		}
+		if (*s) *s++ = 0;
+		if (n == 6 && !strncasecmp(key, "Length", n))
+			*length = parse_milliseconds(value);
+		else if (n == 9 && !strncasecmp(key, "TimeStamp", n))
+			*milliseconds = !strcasecmp(value, "ms");
+	}
 }
 
 static void append_text(AVBPrint *text, const char *p, int utf8)
@@ -378,10 +430,14 @@ static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
 	av_bprint_init(&cue, 256, (INT_MAX - 160) / 6);
 	smi_seek_start(file);
 	int body = 0, start = -1, selected = 0;
+	int in_params = 0, length = -1, milliseconds = 1;
 	while (next_token(file, &token) && av_bprint_is_complete(&token)) {
 		char *s = token.str;
 		if (!body) {
 			body = is_tag(s, "body");
+			if (is_tag(s, "samiparam")) in_params = 1;
+			else if (is_tag(s, "/samiparam")) in_params = 0;
+			else if (in_params) read_timing_params(s, &length, &milliseconds);
 		} else if (is_tag(s, "/body") || is_tag(s, "/sami")) {
 			break;
 		} else if (is_tag(s, "sync")) {
@@ -414,7 +470,8 @@ static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
 		av_bprint_is_complete(&paragraph) && av_bprint_is_complete(&cue);
 	if (ok) {
 		finish_paragraph(&paragraph, &cue);
-		finish_cue(out, &cue, start, -1);
+		// Length is an absolute end time in TimeStamp units (milliseconds by default).
+		finish_cue(out, &cue, start, milliseconds && length > start ? length : -1);
 	}
 	av_bprint_finalize(&token, NULL);
 	av_bprint_finalize(&paragraph, NULL);

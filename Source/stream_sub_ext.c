@@ -1527,16 +1527,16 @@ DBG serprintf("sub_ext_feed_engine: stream %d  engine_fmt %d  is_ssa %d  is_stre
 			sub_line *node = subs->first;
 			while( node ) {
 				char merged[LINE_LEN * 2 + 4];
+				const char *text = node->top;
 				if( node->top && node->bottom ) {
 					snprintf( merged, sizeof(merged), "%s\\N%s", node->top, node->bottom );
-				} else {
-					snprintf( merged, sizeof(merged), "%s", node->top ? node->top : "" );
+					text = merged;
 				}
-				if( merged[0] && s->sub_engine ) {
+				if( text && *text && s->sub_engine ) {
 					// Raw file times -- the subtitle ratio is applied by the engine clock.
 					int duration = node->end - node->start;
 					sub_engine_feed_text( (SUB_ENGINE*)s->sub_engine,
-					                      (uint8_t*)merged, strlen(merged),
+					                      (const uint8_t*)text, strlen(text),
 					                      node->start, duration, sami );
 				}
 				node = node->next;

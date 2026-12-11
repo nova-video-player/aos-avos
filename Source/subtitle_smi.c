@@ -22,15 +22,12 @@
 #include "i18n.h"
 
 #include <ctype.h>
+#include <limits.h>
+#include <libavutil/bprint.h>
+#include <libavutil/common.h>
 
 #define DBG if(Debug[DBG_SUB])
 
-/*******************
- SMI line
- Gets the sync start time, return the pointer to char after sync
-
-******************/
-#define SMI_ARRAY_SIZE 10
 static sub_coding_style *chop_line( char * );
 
 // Seeks to the beginning of the file, skipping a leading UTF-8 BOM
@@ -90,28 +87,6 @@ static uni_sub *store_title(uni_sub* sub_rec, sub_line* title)
 	}
 	return sub_rec;
 }
-//calculates end times for titles that have none
-static void compress_times( uni_sub * sub_rec )
-{
-	sub_line *title = sub_rec->first;
-	while ( title ) {
-		if ( title->end == 0 ) {
-			if ( title->next ) {
-				title->end = title->next->start -1;
-			} else {
-				title->end = title->start + 10000;
-				// this is the last title. Should not be end should not be zero
-				return;
-			}
-		}
-		if(title->next == title){
-			return;
-		}
-		title = title->next;
-	}
-	return;
-}
-
 char* compressCoding(char* dst, char** lines, int pos, int max)
 {
 	int ipos = 0;
@@ -352,526 +327,221 @@ static char *set_SMI_code( subt_orig * subs, FILE * file )
 	return subs->default_language;
 }
 
-//stores the line to sub_line,
-//determines where to copy the new line
-static inline void store_text_line( sub_line *new_line, char *line, int clean_tags, int utf8 )
+// Read a markup token or a run of text. File newlines have no structural
+// meaning. Quoted '>' and markup inside comments cannot end a tag early.
+static int next_token(FILE *file, AVBPrint *token)
 {
-	#ifdef CONFIG_I18N
-	char utf[ LINE_LEN * 2 + 1 ] = { 0 };
-	if( !utf8 ) {
-		wchar unicode[ LINE_LEN + 1 ] = { 0 };
-		wchar *uc = unicode;
-		char *c   = line;
-		while(*c){
-			c+= I18N_codepage_to_unicode(c, uc);
-			uc++;
+	av_bprint_clear(token);
+	int c = getc_unlocked(file);
+	if (c == EOF) return 0;
+	if (c != '<') {
+		do {
+			av_bprint_chars(token, c, 1);
+			c = getc_unlocked(file);
+		} while (c != EOF && c != '<');
+		if (c != EOF) ungetc(c, file);
+		return 1;
+	}
+	av_bprint_chars(token, '<', 1);
+	int quote = 0, comment = 0, dashes = 0;
+	while ((c = getc_unlocked(file)) != EOF) {
+		av_bprint_chars(token, c, 1);
+		if (comment) {
+			if (c == '>' && dashes == 2) break;
+			dashes = c == '-' ? FFMIN(dashes + 1, 2) : 0;
+		} else if (token->len == 4 && !strcmp(token->str, "<!--")) {
+			comment = 1;
+		} else if (quote) {
+			if (c == quote) quote = 0;
+		} else if (c == '"' || c == '\'') {
+			quote = c;
+		} else if (c == '>') {
+			break;
 		}
-		*uc = 0;
-		utf16_to_utf8( utf, unicode, LINE_LEN);
-		line = utf;
 	}
-	#endif
-	// A paragraph containing only &nbsp; clears the previous cue at this SYNC.
-	// Inside a caption it is real text and must reach the entity decoder.
-	const char *p = line;
-	while (isspace((unsigned char)*p)) p++;
-	if (!strncmpNC(p, "&nbsp", 5)) {
-		p += 5;
-		if (*p == ';') p++;
-		while (isspace((unsigned char)*p)) p++;
-		if (!strncmpNC(p, "</p>", 4)) {
-			p += 4;
-			while (isspace((unsigned char)*p)) p++;
-		}
-		if (!*p) return;
-	}
-	char *tmp_line = subtitle_clean_formatter(line, clean_tags);
-
-	if ( !new_line->top ) {
-		new_line->top = astrdup( tmp_line );
-	} else {
-		// --- NATIVE LIBASS UPGRADE ---
-		// Do not split to bottom line. Use \N
-		new_line->top = arealloc( new_line->top, ( strlen( new_line->top ) + strlen( tmp_line ) + 3 ) );
-		strcat( new_line->top, "\\N" );
-		strcat( new_line->top, tmp_line );
-	}
-	afree(tmp_line);
+	return 1;
 }
 
-//input dataline contains <br> somewhere. if it is at the begin, copy everything to bottomline else, strcat head
-//to topline and rest to bottom line
-static inline void handle_linebreak( char *data, sub_line *title, int clean_tags )
+static int is_tag(const char *tag, const char *name)
 {
-	char *data_low = 0;
-	char* dataline = subtitle_clean_formatter(data, clean_tags);
-	if ( !strncmp( dataline, "<br", 3 ) ) {
-		data_low = strchr(dataline, '>');
-		if (data_low) data_low++;
-		*dataline = '\0';
-	} else {
-		//split the string to two C strings
-		data_low = strstr( dataline, "<br" );
-		if (data_low) {
-			*data_low = '\0';
-			data_low += 4;
-			if(*data_low == '>') data_low++;
-		}
-	}
+	size_t len = strlen(name);
+	return tag[0] == '<' && !strncasecmp(tag + 1, name, len) &&
+		(isspace((unsigned char)tag[len + 1]) || tag[len + 1] == '>' || tag[len + 1] == '/');
+}
 
-	if ( dataline && *dataline ) {
-		if ( !title->top ) {
-			title->top = astrdup( dataline );
+// Only called on structural tags, whose original bytes are not needed for rendering.
+static char *attribute(char *tag, const char *key)
+{
+	char *p = tag + 1;
+	if (strncasecmp(p, "class=", 6)) p += strcspn(p, " \t\r\n>");
+	while (*p && *p != '>') {
+		p += strspn(p, " \t\r\n/");
+		char *name = p;
+		p += strcspn(p, " \t\r\n=/>");
+		size_t len = p - name;
+		p += strspn(p, " \t\r\n");
+		if (*p != '=') continue;
+		p++;
+		p += strspn(p, " \t\r\n");
+		int quote = *p == '\'' || *p == '"' ? *p++ : 0;
+		char *value = p;
+		if (quote) {
+			while (*p && *p != quote) p++;
 		} else {
-			title->top = arealloc( title->top, strlen( title->top ) + strlen( dataline ) + 1 );
-			strcat( title->top, dataline );
+			p += strcspn(p, " \t\r\n/>");
 		}
-	}
-
-	if ( data_low && *data_low ) {
-		if ( !title->top ) {
-			title->top = astrdup( data_low );
-		} else {
-			// --- NATIVE LIBASS UPGRADE ---
-			// Translate the SMI <br> tag into an ASS \N line break!
-			title->top = arealloc( title->top, strlen( title->top ) + strlen( data_low ) + 3 );
-			strcat( title->top, "\\N" );
-			strcat( title->top, data_low );
+		if (len == strlen(key) && !strncasecmp(name, key, len)) {
+			*p = 0;
+			return value;
 		}
-	}
-	afree(dataline);
-}
-static char *clear_empty( char *tmp )
-{
-	while ( isspace( *tmp ) ) {
-		tmp++;
-	}
-	if ( ( *tmp ) == MS_CURSOR_BEGIN || ( *tmp ) == NEW_LINE_CH ) {
-		return 0;
-	}
-	return tmp;
-}
-
-static BOOL smi_match_coding( const char *coding, const char *value )
-{
-	while ( isspace( (unsigned char)*value ) ) value++;
-	char quote = (*value == '\'' || *value == '"') ? *value++ : 0;
-	if ( *value == '.' ) value++;  // Some files repeat the CSS selector's leading dot.
-
-	size_t len = strlen( coding );
-	if ( !len || strncmp( value, coding, len ) ) return FALSE;
-	// Match the entire class so selecting "en" cannot also select "en-US".
-	value += len;
-	if ( quote ) return *value == quote;
-	return *value == '>' || isspace( (unsigned char)*value ) || !strncmp( value, "/>", 2 );
-}
-
-static int smi_get_time( char *line )
-{
-	if ( !line )
-		return -1;
-	line = strchr( line, '=' );
-	if ( !line || ( strlen( line ) < 2 ) )
-		return -1;
-	line++;
-	if ( *line == '"' )
-		line++;
-	return atoi( line );
-}
-
-static char *next_line( char **data, int *line )
-{
-	(*line)++;
-	if( *line < SMI_ARRAY_SIZE ) {
-		return data[*line];
+		if (quote && *p) p++;
 	}
 	return NULL;
 }
 
-/*******************
- * Input: 
- * <Sync Start=XXXX>
- * <P Class=ZXY> Text
- * <P Class=ZXY> More text
- * <P Class=ABC> Text in other language
- * <Sync Start=ZZZZ><P Class=ZXY>&nbsp (this line is not required)
- * </SYNC> (optional)
- *******************/
-static sub_line *extract_smi_line( char **data, char *coding, int clean_tags, int utf8 )
+static int matches_class(const char *id, const char *language)
 {
-#if 0
-	int i;
-	for ( i = 0; i < SMI_ARRAY_SIZE && data[i]; i++ ) {
-		serprintf( "[%d] '%s'\n", i, data[i] );
-	}
-	serprintf("lines: %d\n", i);
-#endif
+	if (id && *id == '.') id++;
+	return !id || !strcmp(id, language);
+}
 
-	int line = 0;
-	//extract start_time. First line always contains <Sync Start=xy> or there is something wrong
-	sub_line *new_line = acalloc(1, sizeof( sub_line ) );
-	new_line->start = smi_get_time(data[line]);
-	
-	if ( new_line->start == -1 ) {
-		DBG serprintf( "Subtitle: SMI: extract_smi_line: CODING ERROR in line %s\n", data[0] );
-		goto ERROR_CLEAN;
-	}
-	char *tmp = strchr( data[0], '>' );
-	if ( !tmp ) {
-		DBG serprintf( "Subtitle: SMI: extract_smi_line: CODING ERROR in line %s\n", data[0] );
-		goto ERROR_CLEAN;
-	}
-        tmp++;
-        //ignore empty spaces
-        char *tmp_line = clear_empty(tmp);
-        //loop through every line and acquire lines that have <P Class=coding>
-        //
-        // NOTE: this used to be two single-shot "if empty/short, advance
-        // once" checks, which only ever skipped at most one blank/short
-        // line before falling through. A SAMI file with two blank/short
-        // lines in a row (e.g. an empty line followed by a lone short
-        // "<P Class=EN>" tag on its own line before the real text) would
-        // silently orphan the actual cue text sitting past them -- it was
-        // never reached, and the cue was dropped. Loop until we land on
-        // real content, run out of buffer, or hit the next <Sync Start=.
-        while ( tmp_line && line < SMI_ARRAY_SIZE - 1 &&
-                ( *tmp_line == '\0' || strlen( tmp_line ) < 5 ) &&
-                strncmpNC( tmp_line, "<Sync Start=", 12 ) ) {
-		tmp_line = data[++line];
-	}
-        if(!tmp_line)     {
-		goto ERROR_CLEAN;
-	}
-	
-	int get_line = 0;
-	while ( line < SMI_ARRAY_SIZE && tmp_line && strncmpNC( tmp_line, "<Sync Start=", 12 )) {
-		//when next sync start comes or
-		//if not syncstart then it should be EITHER <P Class > or data for previous lines P Class
-		if ( !strncmpNC( tmp_line, "<P Class=", 9 ) ) {
-			if (smi_match_coding(coding,tmp_line + 9)){
-				tmp_line = strchr( tmp_line, '>' );
-				if ( !tmp_line ) {
-					DBG serprintf( "Subtitle: SMI: extract_smi_line: Syntax error in %s\n", data[line] );
-					goto ERROR_CLEAN;
-				}
-				tmp_line++;
-				if ( strstr( tmp_line, "<br" ) ){
-					handle_linebreak( tmp_line, new_line, clean_tags );
-				} else{
-					store_text_line( new_line, tmp_line, clean_tags, utf8 );
-				}
-				get_line = 1;	//get next line if it has no P Class definition
-				tmp_line = next_line( data, &line );
-				continue;
-			} else {
-				//some other coding. Iqnore
-				get_line = 0;	//if next line has no P Class definition, ignore it
-				tmp_line = next_line( data, &line );
-				continue;
-			}
+static int sync_start(char *tag)
+{
+	char *value = attribute(tag, "start");
+	if (!value || !isdigit((unsigned char)*value)) return -1;
+	char *end;
+	long long ms = strtoll(value, &end, 10);
+	return *end || ms > INT_MAX ? -1 : (int)ms;
+}
+
+static void append_text(AVBPrint *text, const char *p, int utf8)
+{
+	while (*p) {
+		if (*p == '\r' || *p == '\n') {
+			p += strspn(p, " \t\r\n");
+			if (av_bprint_is_complete(text) && text->len && text->str[text->len - 1] != ' ')
+				av_bprint_chars(text, ' ', 1);
 		} else {
-			//some SMI files use /SYNC to end text fields. Handle here
-			if(strstrNC(tmp_line,"</SYNC>")){
-				tmp_line = 0;
-				break;
+#ifdef CONFIG_I18N
+			if (!utf8 && (unsigned char)*p >= 0x80) {
+				wchar uc;
+				int size = I18N_codepage_to_unicode((const unsigned char *)p, &uc);
+				if (size > 0) {
+					uint8_t byte;
+					PUT_UTF8(uc, byte, av_bprint_chars(text, byte, 1););
+					p += size;
+					continue;
+				}
 			}
-			//runaway from previous line
-			if ( !get_line ) {	//previous P Class was wrong coding. Skip this one
-				tmp_line = next_line( data, &line );
-				continue;
-			}
-			//Previous line was right coding.
-			//check if there is <br>
-			tmp = strstr( tmp_line, "<br" );
-			if ( tmp ) {
-				handle_linebreak( tmp_line, new_line, clean_tags );
-			} else {
-				store_text_line( new_line, tmp_line, clean_tags, utf8 );
-			}
+#endif
+			av_bprint_chars(text, *p++, 1);
 		}
-		tmp_line = next_line( data, &line );
-	}
-
-	//the title line ends here. Extract the end time if its there
-	//no end time for this frame. Fill it later
-	if ( !tmp_line ) {
-		return new_line;
-	}
-	//end time is here. Use it
-	tmp = strchr( tmp_line, '=' );
-	if ( !tmp ) {
-		DBG serprintf( "Subtitle: SMI: extract_smi_line: Syntax error in terminating sync:  %s\n", data[line] );
-		goto ERROR_CLEAN;
-	}
-	if(*tmp == '"')
-		tmp++;
-	new_line->end = atoi( tmp + 1 );
-	return new_line;
-
-ERROR_CLEAN:
-
-	DBG serprintf( "Subtitle:SMI:extract_smi_line: Errors encountered. Bailing out\n" );
-
-	if ( new_line->top ) {
-		afree( new_line->top );
-	}
-	if ( new_line->bottom ) {
-		afree( new_line->bottom );
-	}
-	afree( new_line );
-	return 0;
-}
-
-static inline void clean_smi_array( char** data)
-{
-	int i = 0;
-	for ( i = 0; i < SMI_ARRAY_SIZE; ++i ) {
-		afree(data[i]);
-		data[i] = 0;
 	}
 }
 
-//cleans new lines and cursor begin characters from line
-static inline char *strip_smi_line( char **line )
+static char *trim(char *s)
 {
-	char *tmp;
-	tmp = strchr( *line, MS_CURSOR_BEGIN );
-	if ( tmp ) {
-		*tmp = '\0';
-	}
-	tmp = strchr( *line, NEW_LINE_CH );
-	if ( tmp ) {
-		*tmp = '\0';
-	}
-	tmp = *line;
-	while(isspace(*tmp)) {
-		tmp++;
-		if(!tmp)
-			return 0;
-	}
-	return tmp;
+	while (isspace((unsigned char)*s)) s++;
+	char *end = s + strlen(s);
+	while (end > s && isspace((unsigned char)end[-1])) end--;
+	*end = 0;
+	return s;
 }
 
-char *getNextLine(char* start, int len, FILE* fd)
+static int visible_paragraph(const char *text)
 {
-	char *ret = fgets(start, len, fd);
-	if(!ret)
+	return *text && strcasecmp(text, "&nbsp;") && strcasecmp(text, "&nbsp");
+}
+
+static void finish_paragraph(AVBPrint *paragraph, AVBPrint *cue)
+{
+	char *s = trim(paragraph->str);
+	if (visible_paragraph(s)) {
+		if (cue->len) av_bprintf(cue, "\\N");
+		av_bprintf(cue, "%s", s);
+	}
+	av_bprint_clear(paragraph);
+}
+
+static void finish_cue(uni_sub *out, AVBPrint *cue, int start, int end)
+{
+	if (start >= 0 && cue->len) {
+		sub_line *line = acalloc(1, sizeof(*line));
+		line->start = start;
+		// A cue is terminated by the next authored SYNC, even in files
+		// where a subsequent cue starts before this one has cleared.
+		line->end = end >= 0 ? end : (int)FFMIN((int64_t)start + 10000, INT_MAX);
+		line->top = astrdup(cue->str);
+		store_title(out, line);
+	}
+	av_bprint_clear(cue);
+}
+
+static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
+{
+	FILE *file = subs->filename ? fopen(subs->filename, "r") : NULL;
+	if (!file) return NULL;
+	const char *language = subs->default_language;
+	if (!language) language = set_SMI_code(subs, file);
+	if (!language) {
+		fclose(file);
 		return NULL;
-	if(strlen(ret) >= LINE_LEN - 1){
-		if(strchr(ret,'\n')){
-			return ret;
-		} else{
-			//line did not fit into inputbuffer. Its propably
-			//filled with crap. Read until newline so it wont
-			//mess the next reads
-			char* tmp = NULL;
-			do {
-				tmp = fgets(start,len,fd);
-			} while(!strchr(tmp,'\n'));
-			ret = start;
-			start = strchr(start,'>');
-			if(start) {
-				*(start + 1) = ' ';
-				*(start + 2) = '\0';
-			}
-		}
 	}
-	return ret;
-}
 
-/***************
- * Parses SMI file format
- * subs->filename must exists
- * Returns uni_sub* which contains all the subtitles
- * in linked list
- * 
- * **********/
-static uni_sub *parse_SMI( subt_orig *subs, int clean_tags )
-{
-	clean_tags = 0;
-	FILE *file = NULL;
-	char _line_read[LINE_LEN + 1];
-	char* line_read = _line_read;
-	char *line_read_start = line_read;
-	sub_line *new_line = 0;
-	int line = 0;
-	int cmd = 0;
-	char** cmd_lines = 0;
-	int i;	
-	uni_sub *sub_record = 0;
-	if ( !subs->filename ) {
-		DBG serprintf( "Subtitle: parseSMI: <NULL> filename>\n" );
-		return 0;
-	}
-	file = fopen( subs->filename, "r" );
-	if ( !file ) {
-		DBG serprintf( "subtitle: parseSMI: could not open file %s\n", subs->filename );
-		return 0;
-	}
-	//make sure ID is there and valid. SMI header is based on it.
-	subs->default_language = set_SMI_code( subs, file );
-	if ( !subs->default_language ) {
-		DBG serprintf( "Subtitle: parseSMI: Could not get/quess the language selection\n" );
-		fclose( file );
-		return 0;
-	}
-	
-	sub_record = acalloc(1, sizeof( uni_sub ) );
-	if ( !sub_record )
-		goto CLEAN_ERROR;
-	
-	smi_seek_start( file );
-	line_read = getNextLine( line_read_start, LINE_LEN, file );
-	//skip the header
-	while ( line_read && !feof( file ) ) {
-
-		//<BODY> statement starts the actual data. Header is already read
-		if ( strstrNC( line_read, "<BODY>" ) ) {
+	uni_sub *out = acalloc(1, sizeof(*out));
+	AVBPrint token, paragraph, cue;
+	av_bprint_init(&token, 256, AV_BPRINT_SIZE_UNLIMITED);
+	av_bprint_init(&paragraph, 256, AV_BPRINT_SIZE_UNLIMITED);
+	// The text backend reserves six bytes per input byte plus its ASS prefix.
+	av_bprint_init(&cue, 256, (INT_MAX - 160) / 6);
+	smi_seek_start(file);
+	int body = 0, start = -1, selected = 0;
+	while (next_token(file, &token) && av_bprint_is_complete(&token)) {
+		char *s = token.str;
+		if (!body) {
+			body = is_tag(s, "body");
+		} else if (is_tag(s, "/body") || is_tag(s, "/sami")) {
 			break;
+		} else if (is_tag(s, "sync")) {
+			int next = sync_start(s);
+			finish_paragraph(&paragraph, &cue);
+			finish_cue(out, &cue, start, next);
+			start = next;
+			selected = start >= 0;
+		} else if (is_tag(s, "p")) {
+			finish_paragraph(&paragraph, &cue);
+			char *id = attribute(s, "class");
+			selected = start >= 0 && matches_class(id, language);
+		} else if (!strncasecmp(s, "<class=", 7)) {
+			// A continuation updates the visible paragraph at this timestamp.
+			// Keep its earlier interval intact for seeks before the update.
+			selected = start >= 0 && matches_class(attribute(s, "class"), language);
+			if (selected && out->last && out->last->end == start)
+				av_bprintf(&paragraph, "%s", out->last->top);
+		} else if (is_tag(s, "/p") || is_tag(s, "/sync")) {
+			finish_paragraph(&paragraph, &cue);
+			selected = 0;
+		} else if (selected && is_tag(s, "br")) {
+			av_bprintf(&paragraph, "\\N");
+		} else if (selected && strncmp(s, "<!", 2)) {
+			append_text(&paragraph, s, subs->utf8);
 		}
-		line_read = getNextLine( line_read_start, LINE_LEN, file );
-
+		if (!av_bprint_is_complete(&paragraph) || !av_bprint_is_complete(&cue)) break;
 	}
-	line_read = getNextLine( line_read_start, LINE_LEN, file );
-	if(!line_read){
-		goto CLEAN_ERROR;
+	int ok = !ferror(file) && av_bprint_is_complete(&token) &&
+		av_bprint_is_complete(&paragraph) && av_bprint_is_complete(&cue);
+	if (ok) {
+		finish_paragraph(&paragraph, &cue);
+		finish_cue(out, &cue, start, -1);
 	}
-	cmd_lines = acalloc( SMI_ARRAY_SIZE, sizeof( char * ) );
-	if(!cmd_lines)
-		goto CLEAN_ERROR;
-
-	clean_smi_array(cmd_lines);
-	while ( line_read && !feof( file ) ) {
-		line++;
-		//Check for end of BODY
-		if ( strstrNC( line_read, "</BODY>" ) ) {
-			break;
-		}
-		if ( strstrNC( line_read, "Sync Start" ) ) {
-			if ( cmd == 0 ) {
-				line_read = strip_smi_line( &line_read );
-				if(*line_read != 0){
-					cmd_lines[0] = astrdup(line_read);
-					cmd++;
-				}
-				line_read = getNextLine( line_read_start, LINE_LEN, file );
-				continue;
-			}
-				
-			// Some exporters explicitly close the preceding SYNC here.
-			if ( strstrNC(line_read,"</SYNC>")) {
-				line_read = strip_smi_line( &line_read );
-				cmd_lines[cmd] = astrdup( line_read);
-				new_line = extract_smi_line( cmd_lines, subs->default_language, clean_tags, subs->utf8 );
-				//store gathered data to sub_record
-				if ( new_line ) {
-					if ( !new_line->bottom && !new_line->top ) {
-						//all lines were for different language. Skip this
-						afree( new_line );
-						new_line = 0;
-						clean_smi_array( cmd_lines );
-						cmd = 0;
-						line_read = getNextLine( line_read_start, LINE_LEN, file );
-						continue;
-					}
-					sub_record = store_title(sub_record,new_line);
-					new_line = 0;
-				}
-				clean_smi_array( cmd_lines );
-				cmd = 0;
-				line_read = getNextLine( line_read_start, LINE_LEN, file );
-				continue;
-			}
-			//new data entry begins. Store what came this far. If here then the previous frame
-			//has no ending time. Add it there
-			if ( cmd != 0 ) {
-				// NOTE: there used to be a "cmd == 1" special case here that
-				// threw away cmd_lines[0] on the assumption that a lone
-				// <Sync Start=..> line carried no data. But the very common
-				//   <Sync Start=1000><P Class=EN>Hello
-				//   <Sync Start=3000><P Class=EN>World      (no &nbsp line between)
-				// layout has the text on the Sync line itself, so cmd == 1
-				// is a complete cue, and the special case silently dropped
-				// every such cue not followed by an &nbsp terminator.
-				// extract_smi_line() already copes with a genuinely empty
-				// Sync line (it returns NULL, which is ignored below), so
-				// no special handling is needed.
-				//
-				// This new Sync line is also the end of the previous cue, so
-				// hand it to extract_smi_line() as the terminating line (same
-				// as the </SYNC> branch above). That way the end time
-				// is the exact Sync time from the file. The last slot of
-				// cmd_lines is always kept free for it (see the cap on
-				// body lines below), so cmd < SMI_ARRAY_SIZE here.
-				line_read = strip_smi_line( &line_read );
-				cmd_lines[cmd] = astrdup( line_read );
-				new_line = extract_smi_line( cmd_lines, subs->default_language, clean_tags, subs->utf8 );
-
-				//store gathered data to sub_record
-				if ( new_line ) {
-					sub_record = store_title(sub_record,new_line);
-					new_line = 0;
-				} else {
-					// do not stop here, could be a comment, just go on
-					//goto CLEAN_ERROR;
-				}
-				cmd = 1;
-				clean_smi_array( cmd_lines );
-				//Store array here: this Sync line starts the next cue
-				cmd_lines[0] = astrdup(line_read);
-				line_read = getNextLine( line_read_start, LINE_LEN, file );
-				continue;
-			}
-		}
-		
-		line_read = strip_smi_line( &line_read );
-		if(*line_read != 0){
-			// cmd_lines holds SMI_ARRAY_SIZE entries. Keep the last slot free
-			// for the terminating <Sync Start=..> line written by the branches
-			// above; any body line beyond that is dropped instead of
-			// overrunning the array.
-			if(cmd < SMI_ARRAY_SIZE - 1){
-				cmd_lines[cmd++] = astrdup(line_read);
-			} else {
-DBG serprintf( "SMI: too many lines in one cue, dropping: %s\n", line_read );
-			}
-		}
-		line_read = getNextLine( line_read_start, LINE_LEN, file );
-	}
-	if(cmd != 0){
-		new_line = extract_smi_line(cmd_lines, subs->default_language, clean_tags, subs->utf8 );
-		if(new_line){
-			store_title(sub_record, new_line);
-		}
-	}
-	for(i = 0; i < SMI_ARRAY_SIZE; ++i){
-		afree(cmd_lines[i]);
-	}
-	afree(cmd_lines);
-	fclose( file );
-	file = NULL;
-	if ( !sub_record->first ) {
-		DBG serprintf( "SMI parsing failed. No records\n" );
-		subtitle_clean_error( sub_record );
-		afree( sub_record );
-		return 0;
-	}
-	compress_times( sub_record );
-
-	sub_record->frame_multiplier = 0;
-	return sub_record;
-CLEAN_ERROR:
-	if ( file )
-		fclose( file );
-	subtitle_clean_error(sub_record);
-	afree(sub_record);
-	if(cmd_lines != 0){
-		for(i = 0; i < SMI_ARRAY_SIZE;++i){
-			afree(cmd_lines[i]);
-		}
-		afree(cmd_lines);
-	}
-	return 0;
+	av_bprint_finalize(&token, NULL);
+	av_bprint_finalize(&paragraph, NULL);
+	av_bprint_finalize(&cue, NULL);
+	fclose(file);
+	if (ok && out->first) return out;
+	subtitle_clean_error(out);
+	afree(out);
+	return NULL;
 }
 
 static struct SUBTITLE_FORMAT SMI = {

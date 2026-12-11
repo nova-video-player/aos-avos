@@ -1,0 +1,15 @@
+<SAMI>
+<HEAD>
+<STYLE>
+.en {Name:English;lang:en;}
+.fr {Name:French;lang:fr;}
+</STYLE>
+</HEAD>
+<BODY><SYNC Start='100'><P>Everyone
+<SYNC
+ Start = "1000"><P title="1 > 0" class=en>one<BR>two<br/>three<Br />four<P
+ Class='fr'>Bonjour
+<SYNC Start="2000"><P>&nbsp;
+<SYNC Start=4000><P Class=en>Last</P></SYNC>
+<SYNC Start=5000><Class=en> words</BODY>
+</SAMI>

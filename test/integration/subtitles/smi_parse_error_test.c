@@ -210,10 +210,35 @@ static int check_language(char *path, const char *language, SUB_FORMAT_BACKEND *
 	return ok;
 }
 
+static int check_paragraphs(char *path, const char *language)
+{
+	subt_orig subs = {.filename = path, .default_language = astrdup(language), .utf8 = 1};
+	uni_sub *parsed = parse_SMI(&subs, 0);
+	sub_line *shared = parsed ? parsed->first : NULL;
+	sub_line *local = shared ? shared->next : NULL;
+	int english = !strcmp(language, "en");
+	int ok = shared && shared->start == 100 && shared->end == 1000 &&
+		!strcmp(shared->top, "Everyone") && local && local->start == 1000 &&
+		local->end == 2000 && !strcmp(local->top, english ? "one\\Ntwo\\Nthree\\Nfour" : "Bonjour");
+	if (ok && english)
+		ok = local->next && local->next->start == 4000 && local->next->end == 5000 &&
+			!strcmp(local->next->top, "Last") && local->next->next &&
+			local->next->next->start == 5000 && local->next->next->end == 15000 &&
+			!strcmp(local->next->next->top, "Last words") && !local->next->next->next;
+	else if (ok)
+		ok = !local->next;
+	printf("%s SAMI paragraphs %s\n", ok ? "ok" : "FAIL", language);
+	subtitle_clean_error(parsed);
+	afree(parsed);
+	free_header(&subs);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
-	if (argc != 2) return 1;
-	int ok = 1;
+	if (argc != 3) return 1;
+	int ok = check_paragraphs(argv[2], "en");
+	ok &= check_paragraphs(argv[2], "fr");
 	ok &= parse_file("", "EOF after <BODY>");            /* CLEAN_ERROR */
 	ok &= parse_file("</BODY>\n", "empty <BODY></BODY>"); /* success, no cues */
 	if (ok)

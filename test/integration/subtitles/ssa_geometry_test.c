@@ -87,6 +87,13 @@ static void scenario(const char *name, int cw, int ch, int bx, int by, int bw, i
     printf("   -> margins t=%d b=%d l=%d r=%d  content %dx%d  storage %dx%d\n",
            g.margin_t, g.margin_b, g.margin_l, g.margin_r, g.content_w, g.content_h, g.storage_w, g.storage_h);
 
+    // Ordinary top-center dialogue uses the canvas top even when the picture starts
+    // lower. The positioned signs below should instead move with the picture.
+    const char *top_dialogue = HDR(1920,1080,"yes",0) EV("{\\an8}HHHH");
+    BB top = render(&g, top_dialogue), top_ref = render(&ref, top_dialogue);
+    check("top dialogue is visible", top.n > 0 && top_ref.n > 0, 1);
+    check("top dialogue uses the canvas top", top.y0, top_ref.y0);
+
     struct { const char *n; const char *s; int dy_bottom; } T[] = {
         { "1920x1080  regular bottom", HDR(1920,1080,"yes",0) EV("HHHH"), 1 },
         { "1280x720   regular bottom", HDR(1280,720,"yes",0)  EV("HHHH"), 1 },

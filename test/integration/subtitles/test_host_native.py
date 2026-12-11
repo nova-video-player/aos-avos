@@ -367,7 +367,7 @@ def _build_objects(cc, jobs):
 
 
 class HostTestCase(unittest.TestCase):
-    def build_and_run(self, main, sources=(), *, pkgs=(), flags=(), args=()):
+    def build_and_run(self, main, sources=(), *, pkgs=(), flags=(), args=(), needs_font=True):
         """Compile `main` (a file in this directory) with `sources` (repo-relative), link, run.
 
         Compiles run in parallel; the test itself runs alone because several of them are
@@ -406,7 +406,7 @@ class HostTestCase(unittest.TestCase):
             self.fail('link failed:\n' + link.stdout + link.stderr)
 
         try:
-            run_env = _run_env('libass' in pkgs)
+            run_env = _run_env(needs_font and 'libass' in pkgs)
         except RuntimeError as e:
             self.fail(str(e))
         info = _INFO[self._testMethodName] = RunInfo()
@@ -440,6 +440,11 @@ class HostTestCase(unittest.TestCase):
 
 
 class HostNativeTests(HostTestCase):
+    def test_surface_geometry(self):
+        """Apply SRT, PGS and VobSub geometry to the player's screen-space examples."""
+        self.build_and_run('surface_geometry_test.c', ('Source/sub_format_srt.c', HOST + 'stubs.c'),
+                           pkgs=['libass'], args=[str(HERE / 'geometry' / 'surface-cases.psv')], needs_font=False)
+
     def test_ssa_geometry(self):
         """ssa_geom_compute()/ssa_geom_apply() vs a box-only libass reference render."""
         self.build_and_run('ssa_geometry_test.c', pkgs=['libass'])

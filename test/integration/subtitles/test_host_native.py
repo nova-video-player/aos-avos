@@ -491,6 +491,21 @@ class HostNativeTests(HostTestCase):
     def _ext(self, main, fmt, flags=()):
         self.build_and_run(main, STREAM_EXT, flags=(*ENGINE_FLAGS, *STREAM_FLAGS, *flags), args=(fmt,))
 
+    def test_cached_sidecars(self):
+        """Keep distinct local and cached subtitles, and reuse a live track on rescan."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for directory in ('local', 'cache'):
+                (root / directory).mkdir()
+                (root / directory / 'movie.idx').write_text('# VobSub index file, v7\nid: en, index: 0\n')
+                (root / directory / 'movie.sub').write_bytes(directory[:1].encode())
+            cue = '1\n00:00:01,000 --> 00:00:02,000\nHello\n\n'
+            (root / 'cache' / 'film.srt').write_text(cue)
+            (root / 'local' / 'late').write_text(cue)
+            (root / 'local' / 'different').write_text(cue.replace('Hello', 'World'))
+            self.build_and_run('cached_sidecars_test.c', STREAM_EXT,
+                               flags=(*ENGINE_FLAGS, *STREAM_FLAGS), args=(tmp,))
+
     def test_ext_reselect_srt(self):
         """#2004: every selection of an external SRT track ends with its cues in the engine (real stack)."""
         self._ext('ext_reselect_test.c', 'srt')

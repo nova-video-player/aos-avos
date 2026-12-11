@@ -25,6 +25,7 @@
 #include "device_config.h"
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <stdlib.h>		// for some reason atoi() not from astdlib :(
 
@@ -933,6 +934,80 @@ static subt_orig *_find_and_unlink_prev( subt_orig **prev_head, const char *path
 	return NULL;
 }
 
+// A cached download can have the same name and size as a different edition.
+// Only merge readable, byte-identical files; leave uncertain cases selectable.
+static int same_file_contents(const char *a, const char *b)
+{
+	struct stat sa, sb;
+	if (stat(a, &sa) || stat(b, &sb) || !S_ISREG(sa.st_mode) ||
+	    !S_ISREG(sb.st_mode) || sa.st_size != sb.st_size) return 0;
+	if (sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino) return 1;
+
+	FILE *fa = fopen(a, "rb");
+	FILE *fb = fopen(b, "rb");
+	int equal = 0;
+	if (fa && fb) {
+		unsigned char left[4096], right[4096];
+		size_t n;
+		do {
+			n = fread(left, 1, sizeof(left), fa);
+			if (n != fread(right, 1, sizeof(right), fb) || memcmp(left, right, n)) break;
+			if (feof(fa) && feof(fb) && !ferror(fa) && !ferror(fb)) equal = 1;
+		} while (n == sizeof(left));
+	}
+	if (fa) fclose(fa);
+	if (fb) fclose(fb);
+	return equal;
+}
+
+static int same_sidecar(const char *a, const char *b)
+{
+	if (strcmp(cut_path(a), cut_path(b)) || !same_file_contents(a, b)) return 0;
+	if (strcasecmp(get_extension(a), "idx")) return 1;
+
+	// An IDX describes timing and layout; its companion contains the images.
+	char *a_sub = astrdup(a);
+	char *b_sub = astrdup(b);
+	int equal = 0;
+	if (a_sub && b_sub) {
+		strcpy(strrchr(a_sub, '.'), ".sub");
+		strcpy(strrchr(b_sub, '.'), ".sub");
+		equal = same_file_contents(a_sub, b_sub);
+	}
+	afree(a_sub);
+	afree(b_sub);
+	return equal;
+}
+
+static int already_listed(const subt_orig *prev, const char *path)
+{
+	for (; prev; prev = prev->next)
+		if (prev->org_name && !strcmp(prev->org_name, path)) return 1;
+	return 0;
+}
+
+// Root zero is the playing video's directory. Compare secondary search roots
+// with that directory before format detection, UTF-16 conversion or SAMI class
+// expansion. Never unlink the actual cache file; other videos may rely on it.
+static void skip_cached_copies(char **files, int local_count, int count, const subt_orig *prev)
+{
+	for (int i = local_count; i < count; i++) {
+		for (int j = 0; j < local_count; j++) {
+			if (!files[j] || !same_sidecar(files[j], files[i])) continue;
+			int skip = i;
+			if (already_listed(prev, files[i]) && strcmp(files[i], files[j])) {
+				// Keep live track indices when a local original becomes visible
+				// after opening from cache. Already published tracks stay live.
+				if (already_listed(prev, files[j])) continue;
+				skip = j;
+			}
+			afree(files[skip]);
+			files[skip] = NULL;
+			break;
+		}
+	}
+}
+
 // Shared implementation behind subtitle_check_files() and subtitle_check_files_incremental(): if `prev_head` is given, any entry whose path still matches on disk is reused as-is (no fopen/detect/info()); anything unmatched (file disappeared) is freed via free_subs().
 static void free_subs( subt_orig * fd );
 static subtitle_files *_check_files_common( const char **path, const char *filename, subt_orig *prev_head )
@@ -940,17 +1015,23 @@ static subtitle_files *_check_files_common( const char **path, const char *filen
 	int count = 0;
 	char **sub_files = NULL;
 
+	int local_count = 0;
+	const char **roots = path;
 	while( *path ) {
 DBG serprintf("checking path: %s\n", *path );
 		sub_files = subtitle_get_files( sub_files, *path, filename, &count );
+		if (path == roots) local_count = count;
 		path++;
 	}
+
+	skip_cached_copies(sub_files, local_count, count, prev_head);
 
 	subt_orig *subtitle_file     = NULL;
 	subtitle_files *usable_files = NULL;
 
 	int i;
 	for ( i = 0; i < count; ++i ) {
+		if (!sub_files[i]) continue;
 DBG serprintf("sub: check: %s\r\n", sub_files[i] );
 
 		subtitle_file = prev_head ? _find_and_unlink_prev( &prev_head, sub_files[i] ) : NULL;

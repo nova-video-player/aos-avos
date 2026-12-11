@@ -7,9 +7,9 @@
 --></STYLE>
 </HEAD>
 <BODY>
-<SYNC Start=160><P class='en'>First line
+<SYNC Start=160><P class='en'><i>It&#39;s &quot;ready&quot;</i><br>&lt;b&gt; &amp;lt; &#x1F642;
 <SYNC Start=4880><P class='en'>&nbsp;
-<SYNC Start=2159><P Class=".en">Second line
+<SYNC Start=2159><P Class=".en">&nbsp;Two&nbsp;words &copy; &apos; &bad &#x; &unknown; &#xD800; &#1114112; &#123;&#92;N&#125;
 <SYNC Start=6160><P Class=en>&nbsp;
 <SYNC Start=100><P Class=en-US>Other track
 <SYNC Start=900><P Class='en-US'>&nbsp;

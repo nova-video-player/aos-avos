@@ -626,12 +626,14 @@ void sub_engine_close_track(SUB_ENGINE *eng) {
     pthread_mutex_unlock(&eng->lock);
 }
 
-int sub_engine_feed(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms) {
+int sub_engine_feed_text(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms, int sami) {
     if (!eng) return 0;
     pthread_mutex_lock(&eng->lock);
     SUB_FORMAT_BACKEND *backend = eng->active_backend;
     int ret = 0;
-    if (backend && backend->feed) {
+    if (backend && sami && backend->feed_sami) {
+        ret = backend->feed_sami(backend, data, size, pts_ms, duration_ms);
+    } else if (backend && !sami && backend->feed) {
         // Held across the call so close_track() can't free this backend
         // out from under us mid-feed (see sub_engine_close_track).
         ret = backend->feed(backend, data, size, pts_ms, duration_ms);
@@ -639,6 +641,10 @@ int sub_engine_feed(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_
     broadcast_wake_locked(eng); // <--- WAKE THE GL THREAD
     pthread_mutex_unlock(&eng->lock);
     return ret;
+}
+
+int sub_engine_feed(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms) {
+    return sub_engine_feed_text(eng, data, size, pts_ms, duration_ms, 0);
 }
 
 void sub_engine_flush(SUB_ENGINE *eng) {

@@ -229,6 +229,8 @@ struct SUB_FORMAT_BACKEND {
     int  (*open)      (SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params);
     int  (*feed)       (SUB_FORMAT_BACKEND *be, const uint8_t *data, int size,
                         int64_t pts_ms, int64_t duration_ms);
+    int  (*feed_sami)  (SUB_FORMAT_BACKEND *be, const uint8_t *data, int size,
+                        int64_t pts_ms, int64_t duration_ms);
     int (*feed_bitmap)(struct SUB_FORMAT_BACKEND *be, uint8_t *pixels, int width,
                        int height, int pitch, int colorspace, int x_offset, int y_offset,
                        float pixel_aspect, int is_pgs, int64_t pts_ms, int64_t duration_ms);

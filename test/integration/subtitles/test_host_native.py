@@ -443,7 +443,8 @@ class HostNativeTests(HostTestCase):
     def test_surface_geometry(self):
         """Apply SRT, PGS and VobSub geometry to the player's screen-space examples."""
         self.build_and_run('surface_geometry_test.c', ('Source/sub_format_srt.c', HOST + 'stubs.c'),
-                           pkgs=['libass'], args=[str(HERE / 'geometry' / 'surface-cases.psv')], needs_font=False)
+                           pkgs=['libass', 'libxml-2.0', 'libavutil'],
+                           args=[str(HERE / 'geometry' / 'surface-cases.psv')], needs_font=False)
 
     def test_ssa_geometry(self):
         """ssa_geom_compute()/ssa_geom_apply() vs a box-only libass reference render."""
@@ -535,9 +536,10 @@ class HostNativeTests(HostTestCase):
         self.build_and_run('gfx_scale_engine_test.c', LIFECYCLE, flags=ENGINE_FLAGS)
 
     def test_smi_parse_error(self):
-        """Check SMI language selection, cue timing, and cleanup when no cues match."""
-        self.build_and_run('smi_parse_error_test.c', (HOST + 'stubs.c',),
-                           args=(str(HERE / 'sami' / 'classes.smi'),),
+        """Check SAMI language selection, cue timing, entity decoding and empty-track cleanup."""
+        self.build_and_run('smi_parse_error_test.c', ('Source/sub_format_srt.c', HOST + 'stubs.c'),
+                           pkgs=['libass', 'libxml-2.0', 'libavutil'],
+                           args=(str(HERE / 'sami' / 'classes.smi'),), needs_font=False,
                            flags=('-Wno-sign-compare', '-Wno-unused-parameter', '-Wno-pointer-sign',
                                   '-Wno-unused-but-set-variable', '-Wno-missing-field-initializers'))
 

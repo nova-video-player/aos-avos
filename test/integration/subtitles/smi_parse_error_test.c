@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "subtitle_format.h"
+#include "sub_format.h"
 #include "i18n.h"
 #include "astdlib.h"
 
@@ -151,7 +152,33 @@ static int parse_file(const char *tail, const char *what)
 	return ok;
 }
 
-static int check_language(char *path, const char *language)
+// Inspect the ASS dialogue sent to libass, after both SAMI parsing and tag conversion.
+static const char *expected_text;
+
+static int record_dialogue(SUB_FORMAT_BACKEND *be, const uint8_t *data, int size,
+                           int64_t pts, int64_t duration)
+{
+	const char *text = strstr((const char *)data, ",0,Default,,0,0,0,,");
+	if (text && !strcmp(text + strlen(",0,Default,,0,0,0,,"), expected_text)) return 0;
+	fprintf(stderr, "Unexpected ASS dialogue: %.*s\n", size, data);
+	return -1;
+}
+
+static int record_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params) { return 0; }
+static int record_close(SUB_FORMAT_BACKEND *be) { return 0; }
+
+SUB_FORMAT_BACKEND *sub_format_ssa_create(void)
+{
+	SUB_FORMAT_BACKEND *be = calloc(1, sizeof(*be));
+	be->open = record_open;
+	be->feed = record_dialogue;
+	be->close = record_close;
+	return be;
+}
+
+extern SUB_FORMAT_BACKEND *sub_format_srt_create(void);
+
+static int check_language(char *path, const char *language, SUB_FORMAT_BACKEND *be)
 {
 	subt_orig subs = {.filename = path, .default_language = astrdup(language), .utf8 = 1};
 	uni_sub *parsed = parse_SMI(&subs, 0);
@@ -159,10 +186,15 @@ static int check_language(char *path, const char *language)
 	sub_line *second = first ? first->next : NULL;
 	int ok;
 	if (!strcmp(language, "en")) {
-		ok = first && first->top && !strcmp(first->top, "First line") &&
-		     first->start == 160 && first->end == 4880 &&
-		     second && second->top && !strcmp(second->top, "Second line") &&
+		ok = first && first->top && first->start == 160 && first->end == 4880 &&
+		     second && second->top &&
 		     second->start == 2159 && second->end == 6160 && !second->next;
+		if (ok) {
+			expected_text = "{\\i1}It's \"ready\"{\\i0}\\N<b> &lt; 🙂";
+			ok &= be->feed_sami(be, (const uint8_t *)first->top, strlen(first->top), 160, 4720) == 0;
+			expected_text = "\u00a0Two\u00a0words © ' &bad &#x; &unknown; &#xD800; &#1114112; \\{\\\u2060N\\}";
+			ok &= be->feed_sami(be, (const uint8_t *)second->top, strlen(second->top), 2159, 4001) == 0;
+		}
 	} else if (!strcmp(language, "en-US")) {
 		ok = first && first->top && !strcmp(first->top, "Other track") &&
 		     first->start == 100 && first->end == 900 && !second;
@@ -186,8 +218,15 @@ int main(int argc, char **argv)
 	ok &= parse_file("</BODY>\n", "empty <BODY></BODY>"); /* success, no cues */
 	if (ok)
 		printf("ok parse_SMI frees the empty record on both exits\n");
-	ok &= check_language(argv[1], "en");
-	ok &= check_language(argv[1], "en-US");
-	ok &= check_language(argv[1], "el");
+	SUB_FORMAT_BACKEND *be = sub_format_srt_create();
+	SUB_FORMAT_OPEN_PARAMS params = {0};
+	if (be->open(be, &params) != 0) return 1;
+	ok &= check_language(argv[1], "en", be);
+	ok &= check_language(argv[1], "en-US", be);
+	ok &= check_language(argv[1], "el", be);
+	expected_text = "&quot;";
+	ok &= be->feed(be, (const uint8_t *)expected_text, strlen(expected_text), 0, 1000) == 0;
+	be->close(be);
+	free(be);
 	return ok ? 0 : 1;
 }

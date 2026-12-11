@@ -55,6 +55,8 @@ int sub_engine_open_track(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, in
                            uint64_t *out_generation);
 void sub_engine_close_track(SUB_ENGINE *eng);
 int sub_engine_feed(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms);
+// External SAMI cues still contain HTML character references in their text.
+int sub_engine_feed_text(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms, int sami);
 void sub_engine_flush(SUB_ENGINE *eng);
 // RENAMED from sub_engine_resize_video(): despite the old name, this has only ever been
 // called from sub_engine_surface_resized() below with the on-screen canvas size, never

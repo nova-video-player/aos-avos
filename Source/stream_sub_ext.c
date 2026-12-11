@@ -1522,6 +1522,8 @@ DBG serprintf("sub_ext_feed_engine: stream %d  engine_fmt %d  is_ssa %d  is_stre
 			// Fallback list-walk path: SMI / MicroDVD SUB / MPL2, which
 			// don't implement feed() and still produce a uni_sub list via
 			// their own format->parse().
+			const SUBTITLE_FORMAT *format = subtitle_get_format_for_sub(subs);
+			const int sami = format && !strcmp(format->name, "SAMI");
 			sub_line *node = subs->first;
 			while( node ) {
 				char merged[LINE_LEN * 2 + 4];
@@ -1533,10 +1535,9 @@ DBG serprintf("sub_ext_feed_engine: stream %d  engine_fmt %d  is_ssa %d  is_stre
 				if( merged[0] && s->sub_engine ) {
 					// Raw file times -- the subtitle ratio is applied by the engine clock.
 					int duration = node->end - node->start;
-					sub_engine_feed( (SUB_ENGINE*)s->sub_engine,
-					                 (uint8_t*)merged, strlen(merged),
-					                 node->start,
-				                 duration );
+					sub_engine_feed_text( (SUB_ENGINE*)s->sub_engine,
+					                      (uint8_t*)merged, strlen(merged),
+					                      node->start, duration, sami );
 				}
 				node = node->next;
 			}

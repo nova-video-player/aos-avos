@@ -14,6 +14,8 @@
 
 #include "sub_engine.h"
 #include "font_name_parser.h"
+#include <libavutil/common.h>
+#include <libxml/HTMLparser.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -156,6 +158,42 @@ static int srt_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params
     return 0;
 }
 
+// Read one semicolon-terminated reference. Unknown or invalid references stay literal.
+static int sami_reference(const char *s, int size, unsigned *value) {
+    int i = 1; // skip '&'
+    if (i < size && s[i] == '#') {
+        i++;
+        int base = 10;
+        if (i < size && (s[i] == 'x' || s[i] == 'X')) {
+            base = 16;
+            i++;
+        }
+        int first = i;
+        unsigned code = 0;
+        for (; i < size && s[i] != ';'; i++) {
+            int digit;
+            if (s[i] >= '0' && s[i] <= '9') digit = s[i] - '0';
+            else if (base == 16 && s[i] >= 'a' && s[i] <= 'f') digit = s[i] - 'a' + 10;
+            else if (base == 16 && s[i] >= 'A' && s[i] <= 'F') digit = s[i] - 'A' + 10;
+            else return 0;
+            code = code * base + digit;
+            if (code > 0x10ffff) return 0;
+        }
+        if (i == size || i == first || !code || (code >= 0xd800 && code <= 0xdfff)) return 0;
+        *value = code;
+    } else {
+        xmlChar name[32]; // longer than any name in libxml2's HTML entity table
+        while (i < size && i <= (int)sizeof(name) && s[i] != ';') i++;
+        if (i == size || i > (int)sizeof(name) || i == 1) return 0;
+        memcpy(name, s + 1, i - 1);
+        name[i - 1] = 0;
+        const htmlEntityDesc *entity = htmlEntityLookup(name);
+        if (!entity) return 0;
+        *value = entity->value;
+    }
+    return i + 1;
+}
+
 // srt_text_to_ass — the SHARED/COMMON-tag layer.
 //
 // Contract (mirrors the old subtitle_clean_formatter clean_tags split, but
@@ -196,7 +234,7 @@ static int srt_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params
 // generous headroom since color tags are the biggest expansion and operate
 // on whole tags, not per byte). Returns the number of bytes written to
 // `out`, not including the terminating '\0'.
-static int srt_text_to_ass(const char *in, int in_size, char *out) {
+static int srt_text_to_ass(const char *in, int in_size, char *out, int sami) {
     int i = 0, j = 0;
 
     while (i < in_size && in[i] != '\0') {
@@ -235,6 +273,24 @@ static int srt_text_to_ass(const char *in, int in_size, char *out) {
             continue;
         }
 
+        // Decode while emitting text, after identifying real tags. Thus &lt;b&gt;
+        // stays visible, and &amp;lt; is decoded exactly once.
+        if (sami && in[i] == '&') {
+            unsigned code;
+            int consumed = sami_reference(in + i, in_size - i, &code);
+            if (consumed) {
+                if (code == '{' || code == '}') out[j++] = '\\';
+                uint8_t byte;
+                PUT_UTF8(code, byte, out[j++] = byte;);
+                if (code == '\\') {
+                    // U+2060 prevents libass from treating the next letter as an escape.
+                    memcpy(out + j, "\xe2\x81\xa0", 3);
+                    j += 3;
+                }
+                i += consumed;
+                continue;
+            }
+        }
         if (in[i] != '<') {
             out[j++] = in[i++];
             continue;
@@ -297,7 +353,7 @@ static int srt_text_to_ass(const char *in, int in_size, char *out) {
     return j;
 }
 
-static int srt_feed(SUB_FORMAT_BACKEND *be, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms) {
+static int feed_text(SUB_FORMAT_BACKEND *be, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms, int sami) {
     SRT_BACKEND *ctx = (SRT_BACKEND *)be->priv;
     const char *text = (const char *)data;
 
@@ -307,13 +363,21 @@ static int srt_feed(SUB_FORMAT_BACKEND *be, const uint8_t *data, int size, int64
     char *ass_payload = malloc(size * 6 + 160);
     int offset = sprintf(ass_payload, "%d,0,Default,,0,0,0,,", ctx->read_order++);
 
-    offset += srt_text_to_ass(text, size, ass_payload + offset);
+    offset += srt_text_to_ass(text, size, ass_payload + offset, sami);
 
     // Send the ASS-tagged string down into the SSA backend with the correctly extracted duration!
     int ret = ctx->ssa_backend->feed(ctx->ssa_backend, (const uint8_t*)ass_payload, offset, pts_ms, duration_ms);
 
     free(ass_payload);
     return ret;
+}
+
+static int srt_feed(SUB_FORMAT_BACKEND *be, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms) {
+    return feed_text(be, data, size, pts_ms, duration_ms, 0);
+}
+
+static int sami_feed(SUB_FORMAT_BACKEND *be, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms) {
+    return feed_text(be, data, size, pts_ms, duration_ms, 1);
 }
 
 static SUB_FRAME *srt_render_at(SUB_FORMAT_BACKEND *be, int64_t pts_ms) { return ((SRT_BACKEND *)be->priv)->ssa_backend->render_at(((SRT_BACKEND *)be->priv)->ssa_backend, pts_ms); }
@@ -352,6 +416,7 @@ SUB_FORMAT_BACKEND *sub_format_srt_create(void) {
     SUB_FORMAT_BACKEND *be = calloc(1, sizeof(SUB_FORMAT_BACKEND));
     be->open = srt_open;
     be->feed = srt_feed;
+    be->feed_sami = sami_feed;
     be->render_at = srt_render_at;
     be->free_frame = srt_free_frame;
     be->resize = srt_resize;

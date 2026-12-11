@@ -18,13 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install libass and pkg-config (Linux)
+      - name: Install subtitle test dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libass-dev pkg-config fonts-dejavu-core
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libass-dev libxml2-dev libavutil-dev pkg-config fonts-dejavu-core
 
-      - name: Install libass and pkg-config (macOS)
+      - name: Install subtitle test dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install libass pkgconf
+        run: brew install libass ffmpeg pkgconf
 
       - name: Show toolchain
         run: |

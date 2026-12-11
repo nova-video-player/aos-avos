@@ -97,15 +97,17 @@ ifneq ($(UNAME_S),Darwin)
 CSRC += audio_interface_oss.c mixerdev_oss.c
 endif
 
-# libass and freetype2 through pkg-config, so custom prefixes and their transitive
+# libass, freetype2 and libxml2 through pkg-config, so custom prefixes and their transitive
 # dependencies are correct. Fall back to plain -l flags when pkg-config is absent.
 PKG_CONFIG ?= pkg-config
 LIBASS_CFLAGS   := $(shell $(PKG_CONFIG) --cflags libass 2>/dev/null)
 LIBASS_LIBS     := $(shell $(PKG_CONFIG) --libs libass 2>/dev/null)
 FREETYPE_CFLAGS := $(shell $(PKG_CONFIG) --cflags freetype2 2>/dev/null)
 FREETYPE_LIBS   := $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null)
-INCLUDES += $(LIBASS_CFLAGS) $(FREETYPE_CFLAGS)
-SHARED_LIBS += $(LIBASS_LIBS) $(FREETYPE_LIBS)
+LIBXML2_CFLAGS  := $(shell $(PKG_CONFIG) --cflags libxml-2.0 2>/dev/null)
+LIBXML2_LIBS    := $(shell $(PKG_CONFIG) --libs libxml-2.0 2>/dev/null)
+INCLUDES += $(LIBASS_CFLAGS) $(FREETYPE_CFLAGS) $(LIBXML2_CFLAGS)
+SHARED_LIBS += $(LIBASS_LIBS) $(FREETYPE_LIBS) $(or $(LIBXML2_LIBS),-lxml2)
 ifeq ($(strip $(LIBASS_LIBS)),)
 SHARED_LIBS += -lass
 endif

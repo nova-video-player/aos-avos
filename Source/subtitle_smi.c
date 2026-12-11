@@ -371,12 +371,21 @@ static inline void store_text_line( sub_line *new_line, char *line, int clean_ta
 		line = utf;
 	}
 	#endif
-	char *tmp_line = subtitle_clean_formatter(line, clean_tags);
-	char *end = strstr(line, "&nbsp");
-	if(end == line || end == line + 1){
-		if (!new_line->top) new_line->top = astrdup(" ");
-		goto SMI_TXT_CLEAN;
+	// A paragraph containing only &nbsp; clears the previous cue at this SYNC.
+	// Inside a caption it is real text and must reach the entity decoder.
+	const char *p = line;
+	while (isspace((unsigned char)*p)) p++;
+	if (!strncmpNC(p, "&nbsp", 5)) {
+		p += 5;
+		if (*p == ';') p++;
+		while (isspace((unsigned char)*p)) p++;
+		if (!strncmpNC(p, "</p>", 4)) {
+			p += 4;
+			while (isspace((unsigned char)*p)) p++;
+		}
+		if (!*p) return;
 	}
+	char *tmp_line = subtitle_clean_formatter(line, clean_tags);
 
 	if ( !new_line->top ) {
 		new_line->top = astrdup( tmp_line );
@@ -387,7 +396,6 @@ static inline void store_text_line( sub_line *new_line, char *line, int clean_ta
 		strcat( new_line->top, "\\N" );
 		strcat( new_line->top, tmp_line );
 	}
-	SMI_TXT_CLEAN:
 	afree(tmp_line);
 }
 
@@ -750,8 +758,8 @@ static uni_sub *parse_SMI( subt_orig *subs, int clean_tags )
 				continue;
 			}
 				
-			//current data entry ends to this line. Here ending time is indicated by sync start of &nbsp line
-			if ( strstrNC( line_read, "&nbsp" ) || strstrNC(line_read,"</SYNC>")) {
+			// Some exporters explicitly close the preceding SYNC here.
+			if ( strstrNC(line_read,"</SYNC>")) {
 				line_read = strip_smi_line( &line_read );
 				cmd_lines[cmd] = astrdup( line_read);
 				new_line = extract_smi_line( cmd_lines, subs->default_language, clean_tags, subs->utf8 );
@@ -791,7 +799,7 @@ static uni_sub *parse_SMI( subt_orig *subs, int clean_tags )
 				//
 				// This new Sync line is also the end of the previous cue, so
 				// hand it to extract_smi_line() as the terminating line (same
-				// as the &nbsp / </SYNC> branch above). That way the end time
+				// as the </SYNC> branch above). That way the end time
 				// is the exact Sync time from the file. The last slot of
 				// cmd_lines is always kept free for it (see the cap on
 				// body lines below), so cmd < SMI_ARRAY_SIZE here.

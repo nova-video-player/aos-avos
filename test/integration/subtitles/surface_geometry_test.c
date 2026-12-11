@@ -15,11 +15,15 @@ typedef struct { float x, y, w, h; } Cue;
 static const char *name;
 static int failures;
 
-static void equal(const char *field, double got, double expected) {
-    if (!isfinite(got) || fabs(got - expected) > 0.01) {
+static void equal_within(const char *field, double got, double expected, double tolerance) {
+    if (!isfinite(got) || fabs(got - expected) > tolerance) {
         printf("FAIL %s %s: got %.3f, expected %.3f\n", name, field, got, expected);
         failures++;
     }
+}
+
+static void equal(const char *field, double got, double expected) {
+    equal_within(field, got, expected, .01);
 }
 
 // Inspect the actual SRT-generated style at the boundary where it enters libass.
@@ -54,7 +58,7 @@ SUB_FORMAT_BACKEND *sub_format_ssa_create(void) {
 
 extern SUB_FORMAT_BACKEND *sub_format_srt_create(void);
 
-static void check_bitmap(const char *kind, SUB_FRAME *frame, SUB_EVENT event, Rect canvas, Cue expected) {
+static Cue check_bitmap(const char *kind, SUB_FRAME *frame, SUB_EVENT event, Rect canvas, Cue expected) {
     Cue actual;
     float sx, sy;
     frame->events = &event;
@@ -69,6 +73,7 @@ static void check_bitmap(const char *kind, SUB_FRAME *frame, SUB_EVENT event, Re
         failures++;
     }
     frame->events = NULL;
+    return actual;
 }
 
 // A cue authored high on the plane and a user moving that cue all the way up are
@@ -97,7 +102,16 @@ static void check_upper_cues(Rect c, Rect v, int original, double par) {
         check_bitmap(pgs ? "authored upper PGS" : "authored upper VobSub", &f, e, c, expected);
         f.gfx_vpos = 100;
         expected.y = c.y + .01 * c.h;
-        check_bitmap(pgs ? "PGS moved to canvas top" : "VobSub moved to canvas top", &f, e, c, expected);
+        Cue moved = check_bitmap(pgs ? "PGS moved to canvas top" : "VobSub moved to canvas top", &f, e, c, expected);
+        // The picture can be displaced by a side cutout. Its midpoint is the reading
+        // axis even in a black bar. Cropping an odd width can round the origin by half a pixel.
+        double center_x = v.x + v.w * .5;
+        equal_within("upper dialogue centered on video", moved.x + moved.w * .5, center_x, .501);
+        // A sign authored one eighth of the plane to the right of that dialogue keeps
+        // its displacement at the upper limit as well.
+        e.x += pw / 8;
+        expected.x += pw / 8 * pixel_width * scale;
+        check_bitmap(pgs ? "upper off-center PGS sign" : "upper off-center VobSub sign", &f, e, c, expected);
     }
 }
 

@@ -19,6 +19,34 @@
 
 #include "stream.h"
 
+// A DVD bitmap keeps its authoring plane when the video is resized to square pixels.
+// Only infer the original DVD shape when the source still looks like 4:3 or 16:9.
+// A cinema crop can have come from either master. Keep the stream SAR in that case,
+// and for anamorphic encodes such as a 718x576 PAL transfer with 16:15 pixels.
+static inline void stream_set_vobsub_aspect(VIDEO_FRAME *frame, const VIDEO_PROPERTIES *video,
+                                           int plane_w, int plane_h)
+{
+	frame->aspect_n = frame->aspect_d = 1;
+	if (!video) return;
+	if (video->aspect_n > 0 && video->aspect_d > 0) {
+		frame->aspect_n = video->aspect_n;
+		frame->aspect_d = video->aspect_d;
+	}
+	if (frame->aspect_n != frame->aspect_d || video->width <= 0 || video->height <= 0 ||
+	    plane_w <= 0 || plane_h <= 0 || (plane_w == video->width && plane_h == video->height))
+		return;
+
+	// Allow rounding to whole pixels, e.g. 854x480 for a 16:9 re-encode.
+	double dar = (double)video->width / video->height;
+	if (dar >= 4.0/3 * .99 && dar <= 4.0/3 * 1.01) {
+		frame->aspect_n = 4 * plane_h;
+		frame->aspect_d = 3 * plane_w;
+	} else if (dar >= 16.0/9 * .99 && dar <= 16.0/9 * 1.01) {
+		frame->aspect_n = 16 * plane_h;
+		frame->aspect_d = 9 * plane_w;
+	}
+}
+
 int  stream_sub_ext_check( STREAM *s );
 // Preferred periodic re-check: one incremental scan, picks the cheapest outcome itself. Returns 0=no change, >0=tracks appended live, -1=full rebuild ran.
 int  stream_sub_ext_update( STREAM *s );

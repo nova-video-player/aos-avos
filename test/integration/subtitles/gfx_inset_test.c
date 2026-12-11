@@ -19,6 +19,7 @@
 // gets the current value.
 #include "sub_format.h"
 #include "gfx_layout.h"
+#include "stream_subtitle.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -99,6 +100,45 @@ static void test_vobsub_geometry(void) {
     free(be);
 }
 
+static void test_vobsub_reencode(void) {
+    // Same centered 332x62 cue from a PAL disc before and after resizing its video.
+    // Check both the decoder's aspect and the screen rectangle produced by the renderer.
+    static const struct {
+        const char *name;
+        int vw, vh, sar_n, sar_d, pw, ph;
+        float par;
+    } cases[] = {
+        {"PAL DVD", 720,576,16,15,720,576, 16.f/15},
+        {"PAL cropped to 718", 718,576,16,15,720,576, 16.f/15},
+        {"PAL square re-encode", 768,576,1,1,720,576, 16.f/15},
+        {"PAL square re-encode without SAR", 768,576,0,1,720,576, 16.f/15},
+        {"widescreen PAL re-encode", 1024,576,1,1,720,576, 64.f/45},
+        {"4:3 NTSC re-encode", 640,480,1,1,720,480, 8.f/9},
+        {"widescreen NTSC re-encode", 854,480,1,1,720,480, 32.f/27},
+        {"square subtitle plane", 768,576,1,1,768,576, 1},
+        {"ambiguous cinema crop", 1920,800,1,1,720,576, 1},
+        {"missing video dimensions", 0,0,1,1,720,576, 1},
+    };
+    VIDEO_FRAME decoded = {0};
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        VIDEO_PROPERTIES video = {.width = cases[i].vw, .height = cases[i].vh,
+                                  .aspect_n = cases[i].sar_n, .aspect_d = cases[i].sar_d};
+        stream_set_vobsub_aspect(&decoded, &video, cases[i].pw, cases[i].ph);
+        float par = (float)decoded.aspect_n / decoded.aspect_d;
+        CHECK(fabsf(par - cases[i].par) < .00001f, cases[i].name);
+        if (cases[i].par == 16.f/15) {
+            SUB_FRAME f = {.video_w = 1440, .video_h = 1080, .gfx_stream_w = 720,
+                           .gfx_stream_h = 576, .gfx_pixel_aspect = par};
+            SUB_EVENT e = {.kind = SUB_EVENT_BITMAP, .x = 194, .y = 458, .w = 332, .h = 62};
+            float x, y, w, h, sx, sy;
+            gfx_map_to_canvas(&f, &e, &x, &y, &w, &h, &sx, &sy);
+            CHECK(fabsf(x - 388) < .01f && fabsf(y - 858.75f) < .01f &&
+                  fabsf(w - 664) < .01f && fabsf(h - 116.25f) < .01f,
+                  "PAL cue retains its dimensions and its center on the picture");
+        }
+    }
+}
+
 // Replay the episode's bottom cue, then change layout with the same bitmap still on screen.
 static void test_pgs_picture_height(void) {
     static uint8_t pixels[759 * 57 * 4];
@@ -152,6 +192,7 @@ static void test_pgs_picture_height(void) {
 
 int main(void) {
     test_vobsub_geometry();
+    test_vobsub_reencode();
     test_pgs_picture_height();
     SUB_FORMAT_BACKEND *be = open_backend(0);
     feed(be);

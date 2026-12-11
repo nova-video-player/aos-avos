@@ -19,6 +19,7 @@
 #include "debug.h"
 #include "astdlib.h"
 #include "stream.h"
+#include "stream_subtitle.h"
 #include "util.h"
 
 #include <string.h>
@@ -501,6 +502,10 @@ static int _decode(STREAM_DEC_SUB *dec, UCHAR *data, int size, int time, VIDEO_F
 		if (self->eng_w > 0 && self->eng_h > 0) { // the engine's frame (PGS and VobSub alike)
 			canvas_width = self->eng_w;
 			canvas_height = self->eng_h;
+			if (dec->_subtitle.format == SUB_FORMAT_DVD_GFX) {
+				STREAM *stream = dec->ctx;
+				stream_set_vobsub_aspect(frame, stream->video, canvas_width, canvas_height);
+			}
 		}
 		if (canvas_width <= 0) canvas_width = dec->_subtitle.format == SUB_FORMAT_PGS ? 1920 : 720;
 		if (canvas_height <= 0) canvas_height = dec->_subtitle.format == SUB_FORMAT_PGS ? 1080 : 576;

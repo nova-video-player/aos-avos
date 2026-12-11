@@ -964,9 +964,9 @@ DBG serprintf("sub: reused (already known): %s\r\n", sub_files[i] );
 			subtitle_file->is_new_scan = 0;
 		} else {
 			// get ext and lang here as the filename could be mangled by utf16 conversion!
-			char ext[4]  = { 0 };
+			char ext[5]  = { 0 };
 			char lang[4] = { 0 };
-			strnZcpy( ext,  get_extension( sub_files[i] ), 3 );
+			strnZcpy( ext,  get_extension( sub_files[i] ), sizeof(ext) - 1 );
 			strnZcpy( lang, get_extension( cut_extension( sub_files[i] )), 3 );
 
 			int delete = 0;

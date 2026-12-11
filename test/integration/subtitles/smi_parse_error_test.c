@@ -13,8 +13,8 @@
 // limitations under the License.
 
 /*
- * Check language selection and cue timing with the real SAMI parser. Its two "no cues"
- * exits must also close the file and free the record without reading it after free.
+ * Check language selection and cue timing with the real SAMI parser. Empty tracks must also
+ * close the file and release their metadata.
  * parse_SMI() is static, so its source is included and external dependencies are stubbed.
  *
  * Run under AddressSanitizer (Linux also gives LeakSanitizer) to catch a future return to
@@ -94,7 +94,7 @@ char *subtitle_clean_formatter(char *line, int clean_tags)
 
 #include "../../Source/subtitle_smi.c"
 
-/* One SMI language declaration, so set_SMI_code() succeeds. */
+/* Header shared by the empty-body cases. */
 static const char *HEADER =
 	"<SAMI>\n"
 	"<HEAD>\n"
@@ -234,10 +234,30 @@ static int check_paragraphs(char *path, const char *language)
 	return ok;
 }
 
+static int check_menu(char *path, const char *second_id, const char *second_name, const char *second_lang)
+{
+	FILE *file = fopen(path, "r");
+	if (!file) return 0;
+	int count = 0;
+	subt_orig subs = {0};
+	subs.title_langs = info_SMI(file, &count, NULL, NULL);
+	subs.lan_count = count;
+	fclose(file);
+	int ok = count == 2 && !strcmp(subs.title_langs[0]->id, "en") &&
+		!strcmp(subs.title_langs[1]->id, second_id) &&
+		!strcmp(subs.title_langs[1]->name, second_name) &&
+		!strcmp(subs.title_langs[1]->lang, second_lang);
+	printf("%s SAMI track menu %s\n", ok ? "ok" : "FAIL", second_id);
+	free_header(&subs);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 3) return 1;
-	int ok = check_paragraphs(argv[2], "en");
+	int ok = check_menu(argv[1], "en-US", "American English", "en-US");
+	ok &= check_menu(argv[2], "fr", "French captions", "fr-FR");
+	ok &= check_paragraphs(argv[2], "en");
 	ok &= check_paragraphs(argv[2], "fr");
 	ok &= parse_file("", "EOF after <BODY>");            /* CLEAN_ERROR */
 	ok &= parse_file("</BODY>\n", "empty <BODY></BODY>"); /* success, no cues */

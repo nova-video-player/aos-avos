@@ -28,7 +28,6 @@
 
 #define DBG if(Debug[DBG_SUB])
 
-static sub_coding_style *chop_line( char * );
 
 // Seeks to the beginning of the file, skipping a leading UTF-8 BOM
 // (EF BB BF) if present. Every "start of file" seek in this parser must go
@@ -87,246 +86,6 @@ static uni_sub *store_title(uni_sub* sub_rec, sub_line* title)
 	}
 	return sub_rec;
 }
-char* compressCoding(char* dst, char** lines, int pos, int max)
-{
-	int ipos = 0;
-	while(pos < max && !strstr(lines[pos], "</style>") ){
-		if((strlen(dst) + strlen(lines[pos])) >= LINE_LEN){
-			return 0;
-		}
-		int i = 0;
-		while(i < (strlen(lines[pos])-1)){
-			if(!isspace(lines[pos][i])){
-				dst[ipos++] = lines[pos][i];
-				if(dst[ipos-1] == '}'){
-					if(dst[0] != '.'){
-						return 0;
-					}
-					return dst;
-				}
-			}
-			++i;
-		}
-		pos++;
-	}
-	if(dst[0] != '.'){
-		return 0;
-	}
-
-	return dst;
-}
-/************
- * 
- * function to parse complex SMI headers
- * 
- * ************/
-static sub_coding_style **info_SMI( FILE * file, int *cnt, uint32_t *palette, int *has_palette )
-{
-	char _header[LINE_LEN+1];
-	char* header = _header;
-	int init_header_len = 30;
-	int i = 0;
-	char **hd = acalloc( init_header_len, sizeof(char*) );
-	char *tmp;
-	int styles = 0;
-	sub_coding_style **style_arr = NULL;
-	sub_coding_style *ifstyle = NULL;
-	//make sure that reading start from the begining of file (skipping BOM)
-	smi_seek_start( file );
-	
-	//store header to read it easier.
-	header = fgets( header, LINE_LEN, file );
-	while ( !strstrNC( header, "</Head>" ) ) {
-		//if the header is long
-		if ( i == init_header_len ) {
-			hd = arealloc( hd, ( init_header_len + 10 ) * sizeof(char*) );
-			init_header_len += 10;
-		}
-		header = ( fgets( header, LINE_LEN, file ) );
-		if ( feof( file ) ) {
-			DBG serprintf( "SMI: <subtitle_parse_samiheader()>: Unexpected end of file\n" );
-			goto ERROR_CLEAN;
-		}
-		hd[i] = acalloc( LINE_LEN + 1, 1 );
-		strcpy( hd[i], header );
-		++i;
-	}
-	init_header_len = i;
-	//find '-->' which come right after .XXX definitions
-	for ( i = 0; i < init_header_len - 1 ; ++i ) {
-		tmp = hd[i];
-		if(!tmp){
-			continue;
-		}
-		tmp = strchr(tmp, '.');
-		if(!tmp){
-			continue;
-		}
-		if(strchr(tmp, '{') && strchr(tmp,'}')){
-			ifstyle = chop_line(tmp);
-		} else {
-			char toComp[LINE_LEN];
-			memset(toComp,0,LINE_LEN);
-			if(compressCoding(toComp, hd, i, init_header_len)){
-				ifstyle = chop_line(toComp);
-			}
-		}
-		   
-		if(ifstyle){
-			style_arr = arealloc(style_arr,(styles + 1) * sizeof(sub_coding_style*));
-			style_arr[styles++] = ifstyle;
-			ifstyle = 0;
-		}
-	}
-	*cnt = styles;
-	for ( i = 0; i < init_header_len; ++i ) {
-		if ( hd[i] ) {
-			afree( hd[i] );
-		}
-	}
-	afree( hd );
-	return style_arr;
-ERROR_CLEAN:
-	if(hd){
-		for ( i = 0; i < init_header_len; ++i ) {
-			if ( hd[i] ) {
-				afree( hd[i] );
-			}
-		}
-		afree( hd );
-	}
-	if(style_arr){
-		for(i = 0; i < styles;++i){
-			if(style_arr[i]->id)
-				afree(style_arr[i]->id);
-			if(style_arr[i]->name)
-				afree(style_arr[i]->name);
-			if(style_arr[i]->lang)
-				afree(style_arr[i]->lang);
-			afree(style_arr[i]);
-		}
-		afree(style_arr);
-	}
-	*cnt = 0;
-	return 0;
-}
-
-/**********
- * SMI header parsing function
- * 
- * **************/
-static sub_coding_style *chop_line( char *line )
-{
-	if(!line){
-		return 0;
-	}
-	char *tmp = strchr( line, '{' );
-	if(!tmp){
-		return 0;
-	}
-	sub_coding_style *codex = acalloc(1, sizeof( sub_coding_style ) );
-	codex->id = acalloc( tmp - line, 1);
-	*tmp = '\0';
-	tmp++;
-	//copy the language identifier but skip the starting '.'
-	line++;
-	int i = 0;
-	while(tmp > line){
-		if(!isspace(*line))
-			codex->id[i++] = *line;
-		line++;
-	
-	}
-	if(!tmp){
-		return 0;
-	}
-
-	line = strchr( tmp, ':' );
-	if(!line){
-		return 0;
-	}
-	tmp = strchr( line, ';' );
-	if ( !line || !tmp ) {
-		DBG serprintf( "Parse error in SAMI header .XXX section\n" );
-		afree(codex->id);
-		afree(codex);
-		return 0;
-	}
-	
-	codex->name = acalloc( tmp - line, 1 );
-	*tmp = '\0';
-	//copy language name
-	strcpy( codex->name, line + 1 );
-	tmp++;
-	line = strchr( tmp, ':' );
-	tmp = strchr( line, ';' );
-	if ( !line || !tmp ) {
-
-		DBG serprintf( "Parse error in SAMI header .XXX section\n" );
-		afree(codex->id);
-		afree(codex->name);
-		afree(codex);
-		return 0;
-	}
-	codex->lang = acalloc( tmp - line, 1 );
-	codex->type = 0;	//future use
-	*tmp = '\0';
-	strcpy( codex->lang, line + 1 );
-	DBG serprintf( "data: '%s' '%s' '%s'\n", codex->id, codex->name, codex->lang );
-	return codex;
-}
-
-/****************
- * set_SMI_code 
- * input: subt_orig* which contains data gathered this far. will be gathere if not found from struct
- * output: char* which contains the valid identifier  or NULL if not found
- * 
- * In the SMI file header .XYZ line defines languages and codepages.
- * This XYZ is later used to define different language subtitles. There may be multiple .XYZ definitions
- * 
- * Function sets the default XYZ identifies to subs->default_language. If it already exists
- * the function checks that it is valid
- * 
- * *****************/
-static char *set_SMI_code( subt_orig * subs, FILE * file )
-{
-	int i;
-	//Find out which ID codes to use. SMI format has at least one language defined, but
-	//may have many. The required data can be acquired from header.
-	if ( !subs->default_language ) {
-		if ( !subs->title_langs ) {
-			subs->title_langs = info_SMI( file, &subs->lan_count, NULL, NULL );
-			if ( !subs->title_langs ) {
-
-				DBG serprintf( "Subtitle: parseSMI: Invalid language select\n" );
-				return 0;
-			}
-		}
-		subs->default_language = astrdup( subs->title_langs[0]->id );
-	}
-	if ( !subs->title_langs ) {
-		subs->title_langs = info_SMI( file, &subs->lan_count, NULL, NULL );
-		if ( !subs->title_langs ) {
-			DBG serprintf( "subtitle: parseSMI: SMI header reading error\n" );
-			return 0;
-		}
-	}
-	//verify that selected language is really found. Otherwise we wont get anything. Fall to first one
-	//if the requested ID is not found
-	for ( i = 0; i < subs->lan_count; ++i ) {
-		if ( !strcmp( subs->default_language, subs->title_langs[i]->id ) ) {
-			//found match. Use it
-	//		subs->default_language = astrdup( subs->title_langs[i]->id );
-			return subs->default_language;
-		}
-	}
-	//Nope. The requested ID does not exist. Copy it from first location.
-	afree( subs->default_language );
-	subs->default_language = astrdup( subs->title_langs[0]->id );
-
-	return subs->default_language;
-}
-
 // Read a markup token or a run of text. File newlines have no structural
 // meaning. Quoted '>' and markup inside comments cannot end a tag early.
 static int next_token(FILE *file, AVBPrint *token)
@@ -453,6 +212,121 @@ static int visible_paragraph(const char *text)
 	return *text && strcasecmp(text, "&nbsp;") && strcasecmp(text, "&nbsp");
 }
 
+// CSS declarations can span lines, appear in any order and use quoted menu names.
+static sub_coding_style **read_styles(char *css, int *count)
+{
+	sub_coding_style **styles = NULL;
+	char *open;
+	while ((open = strchr(css, '{'))) {
+		char *end = strchr(open + 1, '}');
+		if (!end) break;
+		*open = *end = 0;
+		char *selector = strrchr(css, '.');
+		css = end + 1;
+		if (!selector) continue;
+		char *id = trim(selector + 1);
+		if (!*id || strpbrk(id, " \t\r\n")) continue;
+		char *declarations = open + 1;
+		char *part, *name = NULL, *lang = NULL;
+		while ((part = strsep(&declarations, ";"))) {
+			char *value = strchr(part, ':');
+			if (!value) continue;
+			*value++ = 0;
+			value = trim(value);
+			size_t n = strlen(value);
+			if (n >= 2 && (*value == '"' || *value == '\'') && value[n-1] == *value) {
+				value[n-1] = 0;
+				value++;
+			}
+			part = trim(part);
+			if (!strcasecmp(part, "name")) name = value;
+			if (!strcasecmp(part, "lang")) lang = value;
+		}
+		if (!lang && !name) continue;
+		sub_coding_style *style = acalloc(1, sizeof(*style));
+		style->id = astrdup(id);
+		style->name = astrdup(name && *name ? name : id);
+		style->lang = astrdup(lang ? lang : "");
+		styles = arealloc(styles, (*count + 1) * sizeof(*styles));
+		styles[(*count)++] = style;
+	}
+	return styles;
+}
+
+static sub_coding_style **info_SMI(FILE *file, int *count, uint32_t *palette, int *has_palette)
+{
+	*count = 0;
+	smi_seek_start(file);
+	AVBPrint token, header;
+	av_bprint_init(&token, 256, AV_BPRINT_SIZE_UNLIMITED);
+	av_bprint_init(&header, 256, AV_BPRINT_SIZE_UNLIMITED);
+	while (next_token(file, &token) && !is_tag(token.str, "body")) {
+		if (*token.str != '<' || !strncmp(token.str, "<!--", 4))
+			av_bprintf(&header, "%s ", token.str);
+	}
+	sub_coding_style **styles = read_styles(header.str, count);
+	av_bprint_finalize(&header, NULL);
+	// A file containing only unclassified captions is one ordinary text track.
+	if (!*count) {
+		styles = acalloc(1, sizeof(*styles));
+		styles[0] = acalloc(1, sizeof(*styles[0]));
+		styles[0]->id = astrdup("");
+		styles[0]->name = astrdup("SAMI");
+		styles[0]->lang = astrdup("");
+		*count = 1;
+	}
+
+	// Scan once for populated classes before publishing the menu. Stop as soon
+	// as all are accounted for. The actual cue lists are still built by the worker.
+	unsigned char *seen = acalloc(*count, 1);
+	int remaining = *count, active = 0, index = -1;
+	while (remaining && next_token(file, &token)) {
+		char *s = token.str;
+		if (is_tag(s, "/body") || is_tag(s, "/sami")) break;
+		if (is_tag(s, "sync")) {
+			active = sync_start(s) >= 0;
+			index = -1; // unclassified text applies to every track
+		} else if (is_tag(s, "p") || !strncasecmp(s, "<class=", 7)) {
+			char *id = attribute(s, "class");
+			index = -1;
+			if (id) {
+				for (index = 0; index < *count; index++)
+					if (matches_class(id, styles[index]->id)) break;
+			}
+		} else if (is_tag(s, "/p") || is_tag(s, "/sync")) {
+			index = *count;
+		} else if (active && index < *count && *s != '<' && visible_paragraph(trim(s))) {
+			if (index < 0) {
+				memset(seen, 1, *count);
+				break;
+			}
+			if (!seen[index]) {
+				seen[index] = 1;
+				remaining--;
+			}
+		}
+	}
+	av_bprint_finalize(&token, NULL);
+	int n = 0;
+	for (int i = 0; i < *count; i++) {
+		if (seen[i]) {
+			styles[n++] = styles[i];
+		} else {
+			afree(styles[i]->id);
+			afree(styles[i]->name);
+			afree(styles[i]->lang);
+			afree(styles[i]);
+		}
+	}
+	afree(seen);
+	*count = n;
+	if (!n) {
+		afree(styles);
+		return NULL;
+	}
+	return styles;
+}
+
 static void finish_paragraph(AVBPrint *paragraph, AVBPrint *cue)
 {
 	char *s = trim(paragraph->str);
@@ -482,7 +356,15 @@ static uni_sub *parse_SMI(subt_orig *subs, int clean_tags)
 	FILE *file = subs->filename ? fopen(subs->filename, "r") : NULL;
 	if (!file) return NULL;
 	const char *language = subs->default_language;
-	if (!language) language = set_SMI_code(subs, file);
+	if (!language) {
+		if (!subs->title_langs) {
+			int count = 0;
+			subs->title_langs = info_SMI(file, &count, NULL, NULL);
+			subs->lan_count = count;
+		}
+		if (subs->lan_count && subs->title_langs)
+			language = subs->default_language = astrdup(subs->title_langs[0]->id);
+	}
 	if (!language) {
 		fclose(file);
 		return NULL;

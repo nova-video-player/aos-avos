@@ -389,6 +389,7 @@ static const FILE_TYPE file_type[] =
 	{ "ASS",	NULL,		"SUB",		TYPE_SUBT,	ETYPE_NONE,	allowed },
 	{ "SRT",	NULL,		"SUB",		TYPE_SUBT,	ETYPE_NONE,	allowed },
 	{ "SUB",	NULL,		"SUB",		TYPE_SUBT,	ETYPE_NONE,	allowed },
+	{ "SAMI",	NULL,		"SUB",		TYPE_SUBT,	ETYPE_NONE,	allowed },
 	{ "SMI",	NULL,		"SUB",		TYPE_SUBT,	ETYPE_NONE,	allowed },
 #endif
 };

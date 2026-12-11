@@ -60,7 +60,7 @@ typedef struct subt_orig_t
 	struct SUBTITLE_FORMAT *format;
 	char *filename;
 	char *org_name;
- 	char  ext[4];
+	char ext[5];
  	char lang[4];
         int utf8;
         int delete;

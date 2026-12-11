@@ -2,7 +2,8 @@
 <HEAD>
 <STYLE>
 .en {Name:English;lang:en;}
-.fr {Name:French;lang:fr;}
+.fr {lang:fr-FR; color:white;
+ Name:"French captions";}
 </STYLE>
 </HEAD>
 <BODY><SYNC Start='100'><P>Everyone

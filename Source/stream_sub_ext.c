@@ -1112,6 +1112,11 @@ DBGS serprintf("has size %dx%d\n", conv->spex->size_w, conv->spex->size_h );
 		s->av.subs_max ++;
 
 		strnZcpy( sub->name, conv->identifier, AV_NAME_LEN );
+		sub->lang[0] = 0;
+		if (conv->spex && conv->spex->format && !strcmp(conv->spex->format->name, "SAMI")
+		    && conv->lang_index >= 0 && conv->lang_index < conv->spex->lan_count) {
+			strnZcpy(sub->lang, conv->spex->title_langs[conv->lang_index]->lang, AV_NAME_LEN);
+		}
 		// Report the original file, not a UTF-16 conversion temp file.
 		if( conv->spex && ( conv->spex->org_name || conv->spex->filename ) ) {
 			strnZcpy( sub->path, conv->spex->org_name ? conv->spex->org_name : conv->spex->filename, MAX_NAME_LEN );

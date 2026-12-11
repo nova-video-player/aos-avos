@@ -339,7 +339,7 @@ static char *set_SMI_code( subt_orig * subs, FILE * file )
 	//verify that selected language is really found. Otherwise we wont get anything. Fall to first one
 	//if the requested ID is not found
 	for ( i = 0; i < subs->lan_count; ++i ) {
-		if ( !strncmp( subs->default_language, subs->title_langs[i]->id, strlen( subs->default_language ) ) ) {
+		if ( !strcmp( subs->default_language, subs->title_langs[i]->id ) ) {
 			//found match. Use it
 	//		subs->default_language = astrdup( subs->title_langs[i]->id );
 			return subs->default_language;
@@ -444,19 +444,18 @@ static char *clear_empty( char *tmp )
 	return tmp;
 }
 
-BOOL smi_match_coding( char *coding, char *line )
+static BOOL smi_match_coding( const char *coding, const char *value )
 {
-	if ( !line || !coding )
-		return FALSE;
-	if ( *line == '"' )
-		line++;
-	if ( !strncmp( coding, line, strlen( coding ) ) ) {
-		return TRUE;
-	}
-	if ( !strncmp( coding, line + 1, strlen( coding ) ) && ( *line == '.' ) ) {
-		return TRUE;
-	}
-	return FALSE;
+	while ( isspace( (unsigned char)*value ) ) value++;
+	char quote = (*value == '\'' || *value == '"') ? *value++ : 0;
+	if ( *value == '.' ) value++;  // Some files repeat the CSS selector's leading dot.
+
+	size_t len = strlen( coding );
+	if ( !len || strncmp( value, coding, len ) ) return FALSE;
+	// Match the entire class so selecting "en" cannot also select "en-US".
+	value += len;
+	if ( quote ) return *value == quote;
+	return *value == '>' || isspace( (unsigned char)*value ) || !strncmp( value, "/>", 2 );
 }
 
 static int smi_get_time( char *line )
@@ -540,7 +539,7 @@ static sub_line *extract_smi_line( char **data, char *coding, int clean_tags, in
 	while ( line < SMI_ARRAY_SIZE && tmp_line && strncmpNC( tmp_line, "<Sync Start=", 12 )) {
 		//when next sync start comes or
 		//if not syncstart then it should be EITHER <P Class > or data for previous lines P Class
-		if ( !strncmpNC( tmp_line, "<P Class=", 8 ) ) {
+		if ( !strncmpNC( tmp_line, "<P Class=", 9 ) ) {
 			if (smi_match_coding(coding,tmp_line + 9)){
 				tmp_line = strchr( tmp_line, '>' );
 				if ( !tmp_line ) {

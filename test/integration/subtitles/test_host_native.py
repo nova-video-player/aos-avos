@@ -535,8 +535,9 @@ class HostNativeTests(HostTestCase):
         self.build_and_run('gfx_scale_engine_test.c', LIFECYCLE, flags=ENGINE_FLAGS)
 
     def test_smi_parse_error(self):
-        """Empty SMI bodies close the file and free the record without touching it after free."""
+        """Check SMI language selection, cue timing, and cleanup when no cues match."""
         self.build_and_run('smi_parse_error_test.c', (HOST + 'stubs.c',),
+                           args=(str(HERE / 'sami' / 'classes.smi'),),
                            flags=('-Wno-sign-compare', '-Wno-unused-parameter', '-Wno-pointer-sign',
                                   '-Wno-unused-but-set-variable', '-Wno-missing-field-initializers'))
 

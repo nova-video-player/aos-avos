@@ -1,0 +1,17 @@
+<SAMI>
+<HEAD>
+<STYLE TYPE="text/css"><!--
+.el { Name:Greek; lang:el; SAMIType:CC; }
+.en { Name:English; lang:en; SAMIType:CC; }
+.en-US { Name:American English; lang:en-US; SAMIType:CC; }
+--></STYLE>
+</HEAD>
+<BODY>
+<SYNC Start=160><P class='en'>First line
+<SYNC Start=4880><P class='en'>&nbsp;
+<SYNC Start=2159><P Class=".en">Second line
+<SYNC Start=6160><P Class=en>&nbsp;
+<SYNC Start=100><P Class=en-US>Other track
+<SYNC Start=900><P Class='en-US'>&nbsp;
+</BODY>
+</SAMI>

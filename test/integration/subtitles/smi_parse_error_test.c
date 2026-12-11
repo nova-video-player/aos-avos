@@ -13,9 +13,9 @@
 // limitations under the License.
 
 /*
- * smi_parse_error_test.c -- the two "no cues" exits of parse_SMI() must close the file
- * and free the record without reading it after free. parse_SMI() is static, so the real
- * source is included; its out-of-file dependencies are stubbed below.
+ * Check language selection and cue timing with the real SAMI parser. Its two "no cues"
+ * exits must also close the file and free the record without reading it after free.
+ * parse_SMI() is static, so its source is included and external dependencies are stubbed.
  *
  * Run under AddressSanitizer (Linux also gives LeakSanitizer) to catch a future return to
  * the old order: subtitle_clean_error() first, afree() afterwards.
@@ -46,7 +46,7 @@ int strncmpNC(const char *s1, const char *s2, int length)
 	return strncasecmp(s1, s2, length);
 }
 
-/* Only reached for cues with legacy codepages; neither file below has a cue. */
+/* Only reached for cues with legacy codepages; the fixtures use UTF-8. */
 int I18N_codepage_to_unicode(const unsigned char *t, wchar *uc)
 {
 	(void)t;
@@ -84,11 +84,11 @@ void subtitle_clean_error(uni_sub *subs)
 	afree(subs->identifier);
 }
 
-/* Only reached when a cue is parsed; neither file below contains one. */
+/* The parser uses clean_tags=0, for which the real formatter returns a copy. */
 char *subtitle_clean_formatter(char *line, int clean_tags)
 {
 	(void)clean_tags;
-	return line;
+	return astrdup(line);
 }
 
 #include "../../Source/subtitle_smi.c"
@@ -151,12 +151,43 @@ static int parse_file(const char *tail, const char *what)
 	return ok;
 }
 
-int main(void)
+static int check_language(char *path, const char *language)
 {
+	subt_orig subs = {.filename = path, .default_language = astrdup(language), .utf8 = 1};
+	uni_sub *parsed = parse_SMI(&subs, 0);
+	sub_line *first = parsed ? parsed->first : NULL;
+	sub_line *second = first ? first->next : NULL;
+	int ok;
+	if (!strcmp(language, "en")) {
+		ok = first && first->top && !strcmp(first->top, "First line") &&
+		     first->start == 160 && first->end == 4880 &&
+		     second && second->top && !strcmp(second->top, "Second line") &&
+		     second->start == 2159 && second->end == 6160 && !second->next;
+	} else if (!strcmp(language, "en-US")) {
+		ok = first && first->top && !strcmp(first->top, "Other track") &&
+		     first->start == 100 && first->end == 900 && !second;
+	} else {
+		ok = parsed == NULL;  /* Declared in the header without any captions. */
+	}
+	printf("%s SAMI class %s\n", ok ? "ok" : "FAIL", language);
+	if (parsed) {
+		subtitle_clean_error(parsed);
+		afree(parsed);
+	}
+	free_header(&subs);
+	return ok;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc != 2) return 1;
 	int ok = 1;
 	ok &= parse_file("", "EOF after <BODY>");            /* CLEAN_ERROR */
 	ok &= parse_file("</BODY>\n", "empty <BODY></BODY>"); /* success, no cues */
 	if (ok)
 		printf("ok parse_SMI frees the empty record on both exits\n");
+	ok &= check_language(argv[1], "en");
+	ok &= check_language(argv[1], "en-US");
+	ok &= check_language(argv[1], "el");
 	return ok ? 0 : 1;
 }

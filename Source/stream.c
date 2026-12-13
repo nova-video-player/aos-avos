@@ -741,6 +741,24 @@ static int _stream_get_speed_anchor_ts( STREAM *s, int current_time_ts, int hear
 // Represents both PAL film ratios exactly (25000/24000 and 25025/24000).
 #define VIDEO_SPEED_DEN 24000
 
+// The display check lives in Video. Never admit a manual rate or a saved
+// multiplier into the compressed path, even via a non-UI speed command.
+static int ac3_film_speed_allowed( STREAM *s, float speed )
+{
+	if( !s->ac3_film_enabled )
+		return 0;
+	if( speed == 1.0f )
+		return 1;
+	if( !s->audio_filter_ac3 || !s->audio_filter_atempo || !audio_interface_is_using_atempo() ||
+	    !s->audio_dec || !s->audio_dec->name || !strcmp(s->audio_dec->name, "MediaCodec") ||
+	    !s->video || !s->video->valid || s->video->rate <= 0 || s->video->scale <= 0 ||
+	    s->video->frame_rate_num <= 0 || s->video->frame_rate_den <= 0 )
+		return 0;
+	double fps = (double)s->video->rate / s->video->scale;
+	return (fabs(fps - 24.0) <= 0.001 || fabs(fps - 24000.0 / 1001) <= 0.001) &&
+		fabs(speed - 25.0 / fps) < 1e-6;
+}
+
 static int _stream_set_av_speed( STREAM *s, float av_speed )
 {
 	if( !s ) return 1;
@@ -757,6 +775,9 @@ static int _stream_set_av_speed( STREAM *s, float av_speed )
 	if( s->audio_sink ) {
 		passthrough = s->audio_sink->get_passthrough( s );
 	}
+	int ac3_film = ac3_recoding && s->ac3_film_enabled;
+	if( ac3_film && !ac3_film_speed_allowed(s, av_speed) )
+		return 1;
 
 	// MediaCodec is an asynchronous vendor decoder and is not guaranteed to
 	// deliver PCM faster than real time. A faster consumer can then starve
@@ -781,7 +802,7 @@ static int _stream_set_av_speed( STREAM *s, float av_speed )
 	if (!audio_interface_is_audio_speed_enabled() || !audio_interface_is_using_atempo()) {
 		using_atempo = 0;
 	}
-	if( passthrough || ac3_recoding ) {
+	if( (passthrough || ac3_recoding) && !ac3_film ) {
 		using_atempo = 0;
 	}
 	audio_interface_set_using_atempo( using_atempo );
@@ -805,6 +826,10 @@ static int _stream_set_av_speed( STREAM *s, float av_speed )
 	int use_last_good_for_speed = 0;
 	int speed_anchor_ts = _stream_get_speed_anchor_ts( s, current_time_ts, anchor_ts,
 		speed_changed, using_atempo, &use_current_ts_for_speed, &use_last_good_for_speed );
+	// Film adaptation normally runs while prepared, before the first write.
+	// On a display change the queued AC3 still represents the old timeline.
+	if( ac3_film )
+		speed_anchor_ts = s->audio_time >= 0 ? s->audio_time : current_time_ts;
 	int stream_current_time_rst = TS_TO_RST_TIME( speed_anchor_ts, int );
 	if( stream_current_time_rst < 0 ) {
 		stream_current_time_rst = 0;
@@ -875,7 +900,9 @@ static int _stream_set_av_speed( STREAM *s, float av_speed )
 		// Both software backends publish production-time output checkpoints.
 		// Sonic supplies its effective blended speed; the shared writer translates
 		// those boundaries into accepted sink frames before the playhead gate.
-		defer_commit = stream_get_audio_speed_filter(s) && s->audio && s->audio->valid;
+		// AC3 uses a fixed ratio and its own packet clock. Its compressed
+		// writes can never satisfy a PCM playhead checkpoint.
+		defer_commit = !ac3_film && stream_get_audio_speed_filter(s) && s->audio && s->audio->valid;
 		if( !defer_commit ) {
 			timeline_map_apply( (double)stream_current_time_rst, (double)speed_anchor_ts, clamped_speed );
 			_timeline_map_changed( s );

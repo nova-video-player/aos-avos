@@ -247,9 +247,18 @@ only as diagnostics.
   Mode 1 heard time or video scheduling. Promotion requires device evidence that the
   timestamp advances in the IEC carrier-frame domain and remains stable across start,
   seek, pause/resume, and track recreation.
-- `atempo` may still be instantiated for later non-passthrough speed changes,
-  but no samples flow through it in passthrough and its delay is not counted in
-  passthrough / AC3 recoding sync or speed-anchor calculations.
+- Direct passthrough bypasses speed filtering. Mode 3 supports one automatic
+  adjustment when TV film adaptation is selected and the display is at 50 Hz.
+  Constant 24 and 24000/1001 fps video plays at 25 fps. AVOS runs FFmpeg
+  `atempo` before the AC3 encoder at 25 divided by the source frame rate.
+  Manual speed stays disabled. MediaCodec audio decoding is excluded.
+  Video sends the internal AC3 film backend request only for this option.
+  Selecting ordinary atempo cannot enable speed filtering on the AC3 path.
+- The encoder still emits 1536 samples at 48 kHz every 32 ms. Both transports
+  count this output duration directly. The PCM playhead ledger and upstream
+  filter delay do not enter the compressed clock. On return to 1x the graph
+  stays active until flush to preserve queued audio. EOF drains the speed
+  filter before the encoder. A seek discards both buffers.
 - Mode 2 uses platform latency as an input to the normalized route baseline. A
   generation-scoped asynchronous observer now compares complete submitted units with
   Android presentation progress. Mode 2 production promotion can be enabled for all

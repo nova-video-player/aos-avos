@@ -2787,8 +2787,8 @@ static int _stream_sync_av_delay( STREAM *s, int inspect_video_sink )
 	if (fabsf(audio_interface_get_audio_speed() - 1.0f) <= 1e-6f) {
 		use_atempo = 0;
 	}
-	// Keep delay accounting aligned with the actual runtime filter path:
-	// passthrough and AC3 recoding do not run atempo on samples.
+	// Recoded film PCM is stretched upstream of the encoder. Its submitted
+	// packet clock already excludes audio still held in the speed filter.
 	if (passthrough || ac3_recoding) {
 		use_atempo = 0;
 	}

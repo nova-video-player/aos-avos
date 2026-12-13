@@ -492,6 +492,13 @@ DBGS serprintf("stream_open_audio_dec: request_channels=%d (src=%d, cap=%d)\r\n"
 	for( i = 0; i < count; ++i ) {
 		int created = 0;
 		s->audio_dec = decoders[i];
+		// Track switches can replace the decoder while the film ratio is
+		// active. A vendor decoder may be unable to supply PCM above 1x.
+		if( s->ac3_film_enabled && ac3_recoding && get_effective_audio_speed() != 1.0f &&
+		    !strcmp(s->audio_dec->name, "MediaCodec") ) {
+			s->audio_dec = NULL;
+			continue;
+		}
 		DBG serprintf("stream_open_audio_dec: trying decoder %s (%d/%d)\n", s->audio_dec->name, i + 1, count);
 
 		if( s->audio_dec->new ) {
@@ -548,6 +555,7 @@ serprintf("no audio dec found!\r\n");
 static int stream_open_audio_filter( STREAM *s )
 {
 	s->audio_filter_jni = stream_filter_audio_jni_new();
+	s->ac3_atempo_started = 0;
 
 	int ac3_recoding = 0;
 #ifdef CONFIG_AUDIO_AC3
@@ -629,7 +637,7 @@ DBGS serprintf("stream_open_audio_filter: created [%s] (will open lazily on firs
 	// Open the selected audio speed control filter (atempo, Sonic, or none when
 	// AudioTrack PlaybackParams is selected).
 #ifdef CONFIG_FFMPEG_AUDIO
-	if (stream_audio_speed_backend == 0) {
+	if (stream_audio_speed_backend == 0 || s->ac3_film_enabled) {
 		s->audio_atempo_draining = 0;
 		s->audio_decoder_draining = 0;
 		s->audio_end = 0;
@@ -1639,7 +1647,12 @@ void stream_set_audio_downmix( int downmix )
 void stream_set_audio_speed_backend( int backend )
 {
 	stream_audio_speed_backend = backend;
-serprintf("stream_set_audio_speed_backend: %d (0=atempo, 1=AudioTrack PlaybackParams, 2=Sonic)\n", backend);
+serprintf("stream_set_audio_speed_backend: %d (0=atempo, 1=AudioTrack PlaybackParams, 2=Sonic, 3=AC3 film)\n", backend);
+}
+
+int stream_audio_ac3_film_enabled( void )
+{
+	return stream_audio_speed_backend == AUDIO_SPEED_AC3_FILM && audio_interface_is_audio_speed_enabled();
 }
 
 // *****************************************************************************
@@ -2055,6 +2068,11 @@ serprintf("error in stream_init\r\n");
 
 	// Align timeline mapping with the currently effective audio speed at stream start.
 	if( !(_flags & STREAM_THUMB) && audio_interface_is_audio_speed_enabled() ) {
+#ifdef CONFIG_AUDIO_AC3
+		// Latch the explicit opt-in before workers start. Regular atempo
+		// playback never enables film adaptation on a recoding route.
+		s->ac3_film_enabled = stream_audio_ac3_film_enabled() && libavos_get_ac3_recoding_enabled();
+#endif
 		float current_speed = audio_interface_get_audio_speed();
 		timeline_map_apply( 0.0, 0.0, current_speed );
 	}
@@ -2839,6 +2857,15 @@ serprintf("STP: not open!\r\n");
 
 	// stop video sink (after decoder cleanup so sink-owned frames remain valid)
 	_stream_close_video_sink( s, 1 );
+
+	// A subsequent ordinary passthrough open leaves the timeline alone.
+	// Clear this session's override only after its workers have stopped.
+	if( s->ac3_film_enabled ) {
+		timeline_map_apply(0.0, 0.0, 1.0f);
+		audio_interface_set_audio_speed(1.0f);
+		audio_interface_enable_audio_speed(0);
+		s->ac3_film_enabled = 0;
+	}
 
 	// stop audio decoder
 	stream_close_audio_dec( s );

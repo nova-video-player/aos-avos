@@ -668,6 +668,7 @@ void stream_audio_flush( STREAM *s )
 	s->audio_end = 0;
 	s->audio_decoder_draining = 0;
 	s->audio_ac3_draining = 0;
+	s->ac3_atempo_started = 0;
 	s->audio_atempo_draining = 0;
 	s->audio_pcm_draining = 0;
 	s->pcm_pending_frame.size = 0;
@@ -738,6 +739,14 @@ DBGA serprintf(" <<%d>> ", s->audio_time);
 // on s->sync_mode != STREAM_SYNC_SAMPLES so this runs exactly once per playback.
 static void stream_audio_enter_mode2_sync_samples( STREAM *s, int chunk_pts, int ac3_recode )
 {
+	// Lazy sink creation may follow several chunks buffered by atempo.
+	// The first packet still starts at the original admitted PTS.
+	if( ac3_recode && s->ac3_atempo_started ) {
+		if( s->audio_start_pending && s->audio_start_pts != STREAM_NO_PTS_VALUE )
+			chunk_pts = s->audio_start_pts;
+		else if( s->audio_time >= 0 )
+			chunk_pts = s->audio_time;
+	}
 DBG	serprintf("mode2_sync_mode: forcing STREAM_SYNC_SAMPLES (was %d) ac3_recode=%d\n",
 		s->sync_mode, ac3_recode);
 	s->sync_mode = STREAM_SYNC_SAMPLES;
@@ -1324,7 +1333,7 @@ static int _stream_audio_uses_atempo(STREAM *s)
 }
 
 // First feed any unfinished decoder batch, then drain the filter and its FIFO.
-// All returned output still passes through the ordinary PCM writer/accounting.
+// Returned PCM goes to the ordinary writer or through the AC3 encoder.
 static int _stream_audio_drain_atempo(STREAM *s, AUDIO_FRAME *frame, int *output_ready)
 {
 	*output_ready = 0;
@@ -1341,6 +1350,13 @@ static int _stream_audio_drain_atempo(STREAM *s, AUDIO_FRAME *frame, int *output
 	*output_ready = 1;
 	if( frame->size > 0 )
 		return 1;
+	if( s->ac3_atempo_started ) {
+		// The encoder still owns resampled PCM, delay and a partial packet.
+		// Only its terminal drain may signal end to the compressed sink.
+		s->audio_atempo_draining = 0;
+		s->audio_ac3_draining = 1;
+		return 0;
+	}
 	if( _stream_audio_wait_pcm_output(s) < 0 )
 		return -1;
 	if( _abort(s) || s->aborted )
@@ -1390,19 +1406,26 @@ decode_next_chunk:
 		pcm_output_ready = 0;
 		if( s->audio_end )
 			return;
-		if( s->pcm_pending_frame.size > 0 ) {
+		// During film playback drain downstream first. Even an empty
+		// encoder drain would otherwise overwrite pending atempo output.
+		if( s->ac3_atempo_started ) {
+			ac3_output_ready = _stream_audio_drain_ac3(s, &audio_frame);
+			if( ac3_output_ready < 0 || s->audio_end )
+				return;
+		}
+		if( !ac3_output_ready && s->pcm_pending_frame.size > 0 ) {
 			audio_frame = s->pcm_pending_frame;
 			s->pcm_pending_frame.size = 0;
 			pcm_output_ready = 1;
-		} else if( s->audio_pcm_draining ) {
+		} else if( !ac3_output_ready && s->audio_pcm_draining ) {
 			if( _stream_audio_drain_pcm(s, &audio_frame) <= 0 )
 				return;
 			pcm_output_ready = 1;
 		}
-		if( !pcm_output_ready && s->audio_atempo_draining &&
+		if( !ac3_output_ready && !pcm_output_ready && s->audio_atempo_draining &&
 		    _stream_audio_drain_atempo(s, &audio_frame, &atempo_output_ready) <= 0 )
 			return;
-		if (libavos_get_ac3_recoding_enabled()) {
+		if (!s->ac3_atempo_started && libavos_get_ac3_recoding_enabled()) {
 			if (s->audio_end)
 				return;
 			ac3_output_ready = _stream_audio_drain_ac3(s, &audio_frame);
@@ -1451,6 +1474,10 @@ serprintf("audio drain\r\n");
 						}
 						if (libavos_get_ac3_recoding_enabled()) {
 							// A decoder without a drain callback still leaves recoder audio.
+							if( s->ac3_atempo_started ) {
+								s->audio_atempo_draining = 1;
+								goto decode_next_chunk;
+							}
 							s->audio_ac3_draining = 1;
 							break;
 						}
@@ -1774,6 +1801,10 @@ DBGS serprintf("~");
 			int decode_ret = _decode( s->audio, s->audio_buffer, s->audio_buffer_size, &audio_frame, &decoded );
 			if( decode_ret == STREAM_DEC_AUDIO_DRAINED ) {
 				if (ac3_recoding) {
+					if( s->ac3_atempo_started ) {
+						s->audio_atempo_draining = 1;
+						goto decode_next_chunk;
+					}
 					s->audio_ac3_draining = 1;
 					ac3_output_ready = _stream_audio_drain_ac3(s, &audio_frame);
 					if (ac3_output_ready < 0 || s->audio_end)
@@ -1880,6 +1911,14 @@ serprintf(" ae! ");
 			audio_interface_is_audio_speed_enabled() &&
 			audio_interface_is_using_atempo() &&
 			passthrough != 1 && passthrough != 2);
+		// Ordinary recoding never starts the filter. Once started, keep the
+		// graph at neutral tempo on display loss until a flush releases its tail.
+		if( s->ac3_film_enabled && ac3_recoding ) {
+			if( s->audio_filter_atempo && audio_interface_is_audio_speed_enabled() &&
+			    audio_interface_is_using_atempo() && audio_interface_get_audio_speed() != 1.0f )
+				s->ac3_atempo_started = 1;
+			atempo_filter_enabled = s->ac3_atempo_started && !ac3_output_ready;
+		}
 		int atempo_accum_enabled = atempo_filter_enabled &&
 			fabsf(audio_interface_get_audio_speed() - 1.0f) > 1e-6f;
 		int normal_speed_accum_enabled =
@@ -2000,11 +2039,8 @@ serprintf(" ae! ");
 				int run_filter = !ac3_output_ready && (!passthrough_active || ac3_recoding);
 				frame_channels = audio_frame.channels ? audio_frame.channels : s->audio->channels;
 
-				// Apply atempo speed control filter FIRST (changes audio duration)
-				// Smart bypass: Only use atempo when all conditions are met:
-				// 1. Audio speed feature is enabled
-				// 2. User selected atempo (not AudioTrack PlaybackParams)
-				// 3. NOT in passthrough mode 1 or 2 (compressed audio to receiver)
+				// Only PCM writes use the software speed ledger. Film recoding
+				// filters PCM here but submits complete AC3 packets below.
 				use_atempo = (speed_filter != NULL);
 				int audio_speed_enabled = audio_interface_is_audio_speed_enabled();
 				int using_atempo_pref = audio_interface_is_using_atempo();
@@ -2017,15 +2053,16 @@ serprintf(" ae! ");
 				if (passthrough > 0 || ac3_recoding) {
 					use_atempo = 0;  // Passthrough mode active
 				}
+				int filter_pcm = use_atempo || (s->ac3_atempo_started && !ac3_output_ready);
 				if (atempo_gate_log_count < 10) {
 					DBG2 serprintf("stream_audio: atempo_gate[%d] filter=%p speed_enabled=%d using_atempo_pref=%d passthrough=%d frame_size=%d use=%d speed=%.3f\n",
 						atempo_gate_log_count, speed_filter, audio_speed_enabled,
-						using_atempo_pref, passthrough, audio_frame.size, use_atempo,
+						using_atempo_pref, passthrough, audio_frame.size, filter_pcm,
 						audio_interface_get_audio_speed());
 					atempo_gate_log_count++;
 				}
 
-				if (use_atempo && !atempo_output_ready && audio_frame.size > 0) {
+				if (filter_pcm && !atempo_output_ready && audio_frame.size > 0) {
 					int _atempo_before_fifo = (speed_filter && speed_filter->delay) ?
 						speed_filter->delay( speed_filter ) : 0;
 					if( _stream_audio_speed_diag_active( s ) ) {
@@ -2042,6 +2079,15 @@ serprintf(" ae! ");
 					if( speed_filter->filter(speed_filter, &audio_frame) < 0 || audio_frame.error ) {
 						stream_audio_sink_failed(s, "audio speed filter processing failed");
 						return;
+					}
+					if( s->ac3_atempo_started ) {
+						// Consume the wrapper's bounded checkpoint queue. Video
+						// already committed this ratio in stream_set_av_speed.
+						float speed;
+						UINT64 boundary;
+						while( stream_speed_take_commit(s, &speed, &boundary) ) {}
+						if( !audio_frame.size )
+							return;
 					}
 					if (resume_write_log_count < 3) {
 						dbg_atempo_out = audio_frame.size;
@@ -3005,7 +3051,7 @@ DBG serprintf("stream_audio: WARNING! s->audio->format changed from %04X to %04X
 										(long long)s->audio_time_remainder_us, add_ms, size_written, total_size,
 										atempo_delay, s->audio_time, s->video_time, loop_write_count);
 								}
-								if( use_atempo ) {
+								if( use_atempo || s->ac3_atempo_started ) {
 									// A speed filter (atempo or Sonic) has already time-stretched
 									// this PCM at the fixed native output rate, so add_ms
 									// (bytes_written / native bytes_per_sec) is already the
@@ -3104,8 +3150,8 @@ DBG serprintf("stream_audio: WARNING! s->audio->format changed from %04X to %04X
 							if (passthrough_active || ac3_recoding) {
 								use_atempo = 0;
 							}
-							if( use_atempo ) {
-								// Atempo rewrites PCM before AudioTrack, so the written sample count
+							if( use_atempo || s->ac3_atempo_started ) {
+								// Filtered PCM or its encoded AC3 packet sample count
 								// already represents TS-domain physical duration.
 								_set_audio_time( s, s->audio_ref_time + delta );
 								DBG serprintf("stream_audio SAMPLES: atempo active, audio_time = %d + %d (no scaling)\n",

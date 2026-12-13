@@ -363,7 +363,7 @@ void libavos_enable_audio_speed(int enable)
 
 void libavos_set_audio_speed_backend(int backend)
 {
-	// backend: 0=atempo, 1=AudioTrack PlaybackParams, 2=Sonic
+	// backend: 0=atempo, 1=AudioTrack PlaybackParams, 2=Sonic, 3=AC3 film (atempo)
 	// Generic "software filter active" flag: true for atempo AND Sonic.
 	audio_interface_set_using_atempo(backend == 1 ? 0 : 1);
 	stream_set_audio_speed_backend(backend);

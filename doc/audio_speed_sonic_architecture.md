@@ -20,8 +20,9 @@ for retained input, produced output, pending writes, and audio queued in the
 sink. An output sample count alone does not identify the audible media position.
 
 The MediaCodec audio-decoder speed restriction also applies to Sonic; see
-`mediacodec_audio_decoder.md`. Passthrough and AC3 recoding bypass software speed
-filtering. MediaCodec video presentation is a separate path.
+`mediacodec_audio_decoder.md`. Direct passthrough and AC3 recoding bypass Sonic.
+The fixed 50 Hz film adjustment for AC3 recoding uses atempo. MediaCodec video
+presentation is a separate path.
 
 ## Time domains and accounting
 

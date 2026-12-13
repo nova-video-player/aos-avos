@@ -997,6 +997,8 @@ typedef struct STREAM {
 	int64_t		ac3_recode_next_write_wall_ms;	// media-time wall cursor for AC3-recode burst pacing
 	int		ac3_recode_delay_ms;        // content offset read by the PCM-to-AC3 encoder
 	int		ac3_recode_iec_rejected;	// retain Mode 2 after IEC creation fails in this playback
+	int		ac3_film_enabled;		// fixed film adaptation opted in at stream open
+	int		ac3_atempo_started;		// audio worker retains buffered film PCM through a return to 1x
 	int		ac3_recode_pacer_valid;	// 0 until the AC3-recode wall-clock pacer is seeded
 	int		ac3_recode_pacer_max_lead_ms;	// bounded write-ahead reservoir to subtract from heard time
 
@@ -1222,6 +1224,8 @@ int	stream_refresh_audio_stream( STREAM *s );
 int	stream_set_audio_filter_level( STREAM *s, int level, int night_on );
 void	stream_set_audio_downmix( int downmix );
 // Audio speed backend selection: 0 = FFmpeg atempo, 1 = AudioTrack PlaybackParams, 2 = Sonic
+// Internal opt-in for fixed film adaptation before the AC3 encoder.
+#define AUDIO_SPEED_AC3_FILM 3
 void	stream_set_audio_speed_backend( int backend );
 int	stream_filter_audio_atempo_get_ledger_stats( STREAM_FILTER_AUDIO *f, UINT64 *out_samples, int *fifo_samples, int *rate );
 int stream_filter_audio_atempo_take_speed_commit(STREAM_FILTER_AUDIO *f, float *speed, UINT64 *boundary);

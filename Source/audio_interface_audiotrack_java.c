@@ -103,6 +103,7 @@ struct audio_ctx {
 	uint32_t fixed_latency;     // downstream part of pipeline_latency, excluding mode2 compressed-buffer capacity
 	int passthrough;
 	int ac3_recode;                // latched at output config; do not read global recode state in timing code
+	int ac3_film;
 	int ac3_mode2_plain_policy;    // latched with the clock policy for this playback
 	int ac3_mode2_force_pipeline;  // diagnostic A/B: force pipeline latency without changing the clock
 	int ac3_recode_target_stereo;  // latched encoder target: stereo uses pipeline latency
@@ -230,6 +231,7 @@ static int audiotrack_pcm_observe_active(void)
 // meaningful with that sample clock (no synthetic anchor), where the static value no longer
 // cancels at startup.
 extern int stream_audio_ac3_mode2_plain_policy( void );
+extern int stream_audio_ac3_film_enabled( void );
 extern int stream_audio_ac3_mode2_force_pipeline( void );
 
 static int audiotrack_delay_from_playhead(struct audio_ctx *at, JNIEnv *env_local);
@@ -716,7 +718,8 @@ static int audiotrack_update_latency(audio_ctx_t *at, JNIEnv *env)
 {
 	if (!at || !env) return 0;
 
-	float speed = get_effective_audio_speed();
+	// Recoded AC3 is already time-scaled. Both transports play at 48 kHz.
+	float speed = at->ac3_film ? 1.0f : get_effective_audio_speed();
 
 	// AudioTrack.getLatency() available on API 29+ (returns 0 if method doesn't exist)
 	int track_latency_raw = call_int_method_with_env(at, env, "getLatency", "()I");
@@ -880,6 +883,7 @@ static int audiotrack_set_output_params(audio_ctx_t *at, int rate, int channels,
 	int ac3_recoding_enabled = libavos_get_ac3_recoding_enabled();
 	int requested_passthrough = at->passthrough;
 	at->ac3_recode = ac3_recoding_enabled ? 1 : 0;
+	at->ac3_film = at->ac3_recode && stream_audio_ac3_film_enabled();
 	at->ac3_mode2_plain_policy = ac3_recoding_enabled &&
 		stream_audio_ac3_mode2_plain_policy();
 	at->ac3_mode2_force_pipeline = ac3_recoding_enabled &&

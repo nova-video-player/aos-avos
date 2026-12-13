@@ -465,6 +465,98 @@ static int is_font_attachment( const char *mimetype, const char *filename )
 
 // ************************************************************
 //
+//	HLS variant selection
+//
+//	Each variant of an HLS master playlist is an AVProgram, and lavf
+//	downloads every variant that has a stream in use. There is no
+//	adaptive switching here, so one variant is chosen and the streams
+//	of the others are discarded.
+//
+// ************************************************************
+#define HLS_PREFERRED_MAX_HEIGHT 1080
+
+static AVStream *hls_variant_video( AVFormatContext *fmt, const AVProgram *program )
+{
+	unsigned int i;
+	for( i = 0; i < program->nb_stream_indexes; i++ ) {
+		AVStream *st = fmt->streams[program->stream_index[i]];
+		if( st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && !(st->disposition & AV_DISPOSITION_ATTACHED_PIC) )
+			return st;
+	}
+	return NULL;
+}
+
+// The tallest variant up to HLS_PREFERRED_MAX_HEIGHT, or the smallest one if all are taller,
+// then the highest bandwidth. Only variants using the codec of the first one listed, which is
+// the default the author chose, are considered. Returns -1 when there is nothing to choose.
+static int hls_select_program( AVFormatContext *fmt )
+{
+	int best = -1, best_video = 0, best_height = 0;
+	int64_t best_bandwidth = 0;
+	enum AVCodecID codec = AV_CODEC_ID_NONE;
+	unsigned int p;
+
+	if( strcmp( fmt->iformat->name, "hls" ) || fmt->nb_programs < 2 )
+		return -1;
+
+	for( p = 0; p < fmt->nb_programs; p++ ) {
+		const AVProgram *program = fmt->programs[p];
+		AVStream *video = hls_variant_video( fmt, program );
+		AVDictionaryEntry *entry = av_dict_get( program->metadata, "variant_bitrate", NULL, 0 );
+		int64_t bandwidth = entry ? strtoll( entry->value, NULL, 10 ) : 0;
+		int height = video ? video->codecpar->height : 0;
+		int better;
+
+		if( !program->nb_stream_indexes )
+			continue;
+		if( video ) {
+			if( codec == AV_CODEC_ID_NONE )
+				codec = video->codecpar->codec_id;
+			else if( video->codecpar->codec_id != codec )
+				continue;
+		}
+		if( best < 0 || !!video != best_video ) {
+			// a variant with a picture always wins over an audio only one
+			better = best < 0 || video != NULL;
+		} else if( height != best_height ) {
+			int fits = height <= HLS_PREFERRED_MAX_HEIGHT;
+			int best_fits = best_height <= HLS_PREFERRED_MAX_HEIGHT;
+			better = fits != best_fits ? fits : (fits ? height > best_height : height < best_height);
+		} else {
+			better = bandwidth > best_bandwidth;
+		}
+		if( better ) {
+			best           = p;
+			best_video     = video != NULL;
+			best_height    = height;
+			best_bandwidth = bandwidth;
+		}
+	}
+	return best;
+}
+
+// Whether the stream belongs to other variants only.
+static int hls_is_unused_stream( AVFormatContext *fmt, int selected, unsigned int stream )
+{
+	unsigned int p, i;
+	int in_any = 0;
+
+	if( selected < 0 )
+		return 0;
+	for( p = 0; p < fmt->nb_programs; p++ ) {
+		for( i = 0; i < fmt->programs[p]->nb_stream_indexes; i++ ) {
+			if( fmt->programs[p]->stream_index[i] != stream )
+				continue;
+			if( (int)p == selected )
+				return 0;
+			in_any = 1;
+		}
+	}
+	return in_any;
+}
+
+// ************************************************************
+//
 //	_parse_format
 //
 // ************************************************************
@@ -497,11 +589,17 @@ DBGP serprintf( "start    %d\r\n", priv->start_time );
 	}
 DBGP serprintf("bitrate  %d\r\n", fmt->bit_rate);
 
+	int hls_program = hls_select_program( fmt );
+
 	int i;
 	for(i = 0; i < fmt->nb_streams; i++) {
 		AVStream *st          = fmt->streams[i];
 		AVCodecParameters *codecpar = st->codecpar;
 		int discard = 1;
+
+		if( hls_is_unused_stream( fmt, hls_program, i ) ) {
+			goto DISCARD_STREAM;
+		}
 
 		// For thumbnails: skip non-video streams early to save CPU
 		if ((priv->flags & STREAM_PARSER_THUMB) &&

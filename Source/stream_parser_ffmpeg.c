@@ -104,6 +104,24 @@ static int http_header_is_safe( const char *key, const char *value )
 	return !strchr( value, '\r' ) && !strchr( value, '\n' );
 }
 
+// entries of extra_list starting with this are options for the player, not HTTP headers
+static int is_player_option( const char *key )
+{
+	return !strncasecmp( key, "extra_", 6 );
+}
+
+static int64_t player_option( const STREAM_URL *src, const char *name, int64_t fallback )
+{
+	int i;
+	if( src && src->extra_list ) {
+		for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
+			if( !strcasecmp( src->extra_list[i], name ) )
+				return strtoll( src->extra_list[i + 1], NULL, 10 );
+		}
+	}
+	return fallback;
+}
+
 static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *src )
 {
 	const char *user_agent = "Mozilla/5.0 (Linux; Android) Nova/1.0";
@@ -116,7 +134,7 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 		for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 			const char *key = src->extra_list[i];
 			const char *value = src->extra_list[i + 1];
-			if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) )
+			if( !http_header_is_safe( key, value ) || is_player_option( key ) )
 				continue;
 			if( !strcasecmp( key, "User-Agent" ) )
 				user_agent = value;
@@ -132,7 +150,7 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 				for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 					const char *key = src->extra_list[i];
 					const char *value = src->extra_list[i + 1];
-					if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) ||
+					if( !http_header_is_safe( key, value ) || is_player_option( key ) ||
 							!strcasecmp( key, "User-Agent" ) || !strcasecmp( key, "Referer" ) )
 						continue;
 					offset += snprintf( headers + offset, headers_size - offset,
@@ -486,11 +504,43 @@ static AVStream *hls_variant_video( AVFormatContext *fmt, const AVProgram *progr
 	return NULL;
 }
 
-// The tallest variant up to HLS_PREFERRED_MAX_HEIGHT, or the smallest one if all are taller,
-// then the highest bandwidth. Only variants using the codec of the first one listed, which is
-// the default the author chose, are considered. Returns -1 when there is nothing to choose.
-static int hls_select_program( AVFormatContext *fmt )
+static int64_t hls_program_bandwidth( const AVProgram *program )
 {
+	AVDictionaryEntry *entry = av_dict_get( program->metadata, "variant_bitrate", NULL, 0 );
+	return entry ? strtoll( entry->value, NULL, 10 ) : 0;
+}
+
+// The variant the user picked, told apart by its BANDWIDTH and, when several share it, by its
+// height. Returns -1 when the playlist no longer has it.
+static int hls_find_program( AVFormatContext *fmt, int64_t wanted_bandwidth, int wanted_height )
+{
+	int found = -1;
+	unsigned int p;
+
+	for( p = 0; p < fmt->nb_programs; p++ ) {
+		const AVProgram *program = fmt->programs[p];
+		AVStream *video = hls_variant_video( fmt, program );
+
+		if( !program->nb_stream_indexes || hls_program_bandwidth( program ) != wanted_bandwidth )
+			continue;
+		if( video && video->codecpar->height == wanted_height )
+			return p;
+		if( found < 0 )
+			found = p;
+	}
+	return found;
+}
+
+// The variant the user picked if any. Otherwise the tallest one up to the preferred height, or
+// the smallest one if all are taller, then the highest bandwidth, among the variants using the
+// codec of the first one listed, which is the default the author chose.
+// Returns -1 when there is nothing to choose.
+static int hls_select_program( AVFormatContext *fmt, const STREAM_URL *src )
+{
+	int64_t wanted_bandwidth = player_option( src, "extra_hls_bandwidth", 0 );
+	int wanted_height = player_option( src, "extra_hls_height", 0 );
+	// 0 or less: no limit
+	int max_height = player_option( src, "extra_hls_max_height", HLS_PREFERRED_MAX_HEIGHT );
 	int best = -1, best_video = 0, best_height = 0;
 	int64_t best_bandwidth = 0;
 	enum AVCodecID codec = AV_CODEC_ID_NONE;
@@ -499,11 +549,16 @@ static int hls_select_program( AVFormatContext *fmt )
 	if( strcmp( fmt->iformat->name, "hls" ) || fmt->nb_programs < 2 )
 		return -1;
 
+	if( wanted_bandwidth > 0 ) {
+		int found = hls_find_program( fmt, wanted_bandwidth, wanted_height );
+		if( found >= 0 )
+			return found;
+	}
+
 	for( p = 0; p < fmt->nb_programs; p++ ) {
 		const AVProgram *program = fmt->programs[p];
 		AVStream *video = hls_variant_video( fmt, program );
-		AVDictionaryEntry *entry = av_dict_get( program->metadata, "variant_bitrate", NULL, 0 );
-		int64_t bandwidth = entry ? strtoll( entry->value, NULL, 10 ) : 0;
+		int64_t bandwidth = hls_program_bandwidth( program );
 		int height = video ? video->codecpar->height : 0;
 		int better;
 
@@ -519,8 +574,8 @@ static int hls_select_program( AVFormatContext *fmt )
 			// a variant with a picture always wins over an audio only one
 			better = best < 0 || video != NULL;
 		} else if( height != best_height ) {
-			int fits = height <= HLS_PREFERRED_MAX_HEIGHT;
-			int best_fits = best_height <= HLS_PREFERRED_MAX_HEIGHT;
+			int fits = max_height <= 0 || height <= max_height;
+			int best_fits = max_height <= 0 || best_height <= max_height;
 			better = fits != best_fits ? fits : (fits ? height > best_height : height < best_height);
 		} else {
 			better = bandwidth > best_bandwidth;
@@ -589,7 +644,7 @@ DBGP serprintf( "start    %d\r\n", priv->start_time );
 	}
 DBGP serprintf("bitrate  %d\r\n", fmt->bit_rate);
 
-	int hls_program = hls_select_program( fmt );
+	int hls_program = hls_select_program( fmt, priv->s ? &priv->s->src : NULL );
 
 	int i;
 	for(i = 0; i < fmt->nb_streams; i++) {

@@ -34,6 +34,7 @@
 #include "util.h"
 #include "dts.h"
 #include "stream_fd.h"
+#include "hls_abr.h"
 
 #if defined(__APPLE__) && !defined(pread64)
 #define pread64 pread
@@ -224,6 +225,9 @@ typedef struct FF_PRIV
 	int seeking;
 	int 		need_key;
 	int 		last_audio_time;
+
+	int		hls_program; // variant opened, -1 when not a HLS master playlist
+	HLS_ABR		*abr;        // NULL unless the quality follows the network
 
 	int		apid;
 	int		vpid;
@@ -645,6 +649,7 @@ DBGP serprintf( "start    %d\r\n", priv->start_time );
 DBGP serprintf("bitrate  %d\r\n", fmt->bit_rate);
 
 	int hls_program = hls_select_program( fmt, priv->s ? &priv->s->src : NULL );
+	priv->hls_program = hls_program;
 
 	int i;
 	for(i = 0; i < fmt->nb_streams; i++) {
@@ -1408,6 +1413,14 @@ DBGP serprintf("info\r\n");
 	pthread_mutex_init( &ff_p->sq.mutex, NULL );
 	pthread_mutex_init( &ff_p->sub_cache.mutex, NULL );
 
+	// "Auto" quality: follow the network, unless the user picked a variant
+	if( !(ff_p->flags & STREAM_PARSER_THUMB) && player_option( &s->src, "extra_hls_bandwidth", 0 ) <= 0 ) {
+		ff_p->abr = hls_abr_open( ff_p->fmt, ff_p->hls_program );
+		if( ff_p->abr ) {
+			serprintf("FFMPEG: HLS adaptive quality between %d variants\n", hls_abr_nb_rungs( ff_p->abr ));
+		}
+	}
+
 	// make lavf parser use this sync mode! 0 is for STREAM_SYNC_CDATA (PTS) and 1 for STREAM_SYNC_SAMPLES
 	//s->sync_mode = STREAM_SYNC_SAMPLES;
 	//s->sync_mode = STREAM_SYNC_CDATA; // current default one
@@ -1454,6 +1467,7 @@ serprintf("FFMPEG: not open!\r\n" );
 	} 
 	s->parser_open = 0;
 	if( ff_p ) {
+		hls_abr_close( &ff_p->abr );
 		if( ff_p->fmt ) {
 			// Close the video file
 			avformat_close_input(&ff_p->fmt);
@@ -1855,6 +1869,105 @@ static int _get_subtitle_time( STREAM *s, AVPacket *packet )
 
 // ************************************************************
 //
+//	Adaptive quality, see hls_abr.c
+//
+// ************************************************************
+static int _video_buffered_ms( STREAM *s )
+{
+	int buffered = 0;
+	pthread_mutex_lock( &ff_p->vq.mutex );
+	PacketNode *first = (PacketNode*)ff_p->vq.list.first;
+	PacketNode *last  = (PacketNode*)ff_p->vq.list.last;
+	if( first && last && first->packet.dts != AV_NOPTS_VALUE && last->packet.dts != AV_NOPTS_VALUE ) {
+		INT64 span = _get_video_timestamp(s, &last->packet, last->packet.dts) -
+			_get_video_timestamp(s, &first->packet, first->packet.dts);
+		buffered = span > 0 && span < INT_MAX ? span : 0;
+	}
+	pthread_mutex_unlock( &ff_p->vq.mutex );
+	return buffered;
+}
+
+// Remove the queued frames the new quality starts again from. The first one stays: the
+// decoding thread may be reading it.
+static void _trim_replaced_video( STREAM *s )
+{
+	pthread_mutex_lock( &ff_p->vq.mutex );
+	LinkedListNode *n = ff_p->vq.list.last;
+	while( n && n != ff_p->vq.list.first ) {
+		PacketNode *node = (PacketNode*)n;
+		int replaced = hls_abr_replaced( ff_p->abr, &node->packet );
+		n = n->prev;
+		if( replaced < 0 )
+			break;
+		if( !replaced )
+			continue;
+		LinkedList_remove( &ff_p->vq.list, (LinkedListNode*)node );
+		ff_p->vq.mem_used -= packet_cost( &node->packet );
+		ff_p->vq.packets --;
+		_dispose_packet( &node->packet );
+		afree( node );
+	}
+	pthread_mutex_unlock( &ff_p->vq.mutex );
+}
+
+// The quality only changes with a decoder that follows a new resolution by itself, which
+// the asynchronous ones (MediaCodec) do.
+static int _abr_active( STREAM *s )
+{
+	return ff_p->abr && !ff_p->seeking && s->video->valid && s->video_dec && s->video_dec->async;
+}
+
+static int enqueue_media_packet(STREAM *s, AVQueue *q, AVPacket *packet, int audio_starved);
+
+static void _log_variant( STREAM *s, const char *what, int program )
+{
+	const AVProgram *p = ff_p->fmt->programs[program];
+	AVStream *video = hls_variant_video( ff_p->fmt, p );
+	serprintf("FFMPEG: HLS %s %dx%d, %lld bit/s, buffered %d ms\n", what,
+		video ? video->codecpar->width : 0, video ? video->codecpar->height : 0,
+		(long long)hls_program_bandwidth( p ), _video_buffered_ms( s ));
+}
+
+static void _abr_update( STREAM *s, int read_ms, int full )
+{
+	if( !_abr_active( s ) )
+		return;
+	int next = hls_abr_next_program( ff_p->abr );
+	if( full )
+		hls_abr_wait( ff_p->abr, atime(), _video_buffered_ms( s ) );
+	else
+		hls_abr_update( ff_p->abr, atime(), read_ms, _video_buffered_ms( s ) );
+	if( next < 0 && hls_abr_next_program( ff_p->abr ) >= 0 )
+		_log_variant( s, "switching to", hls_abr_next_program( ff_p->abr ) );
+}
+
+// Queue what was held back while the old quality finished, after what it queued.
+static int _abr_splice( STREAM *s, int audio_starved )
+{
+	AVPacket packet = { 0 };
+	int stream;
+
+	_trim_replaced_video( s );
+	while( hls_abr_pop( ff_p->abr, &packet, &stream ) ) {
+		AVQueue *q = s->video->valid && stream == s->video->stream ? &ff_p->vq :
+			s->audio->valid && stream == s->audio->stream ? &ff_p->aq : NULL;
+		int error = q ? enqueue_media_packet(s, q, &packet, audio_starved) : 0;
+		av_packet_unref( &packet );
+		if( error )
+			return 1;
+	}
+	return 0;
+}
+
+// At the end of the input a switch that is waiting for the old quality to finish is completed.
+// Returns 1 when queueing failed.
+static int _abr_flush( STREAM *s, int audio_starved )
+{
+	return ff_p->abr && hls_abr_flush( ff_p->abr ) && _abr_splice( s, audio_starved );
+}
+
+// ************************************************************
+//
 //	_parse_once
 //
 // ************************************************************
@@ -1989,6 +2102,7 @@ DBGP serprintf("FFMPEG: wake\r\n");
 	     queue_packets(&ff_p->vq) >= FF_QUEUE_MAX_PACKETS ||
 	     queue_packets(&ff_p->sq) >= FF_QUEUE_MAX_PACKETS)) {
 DBGP2		serprintf("FFMPEG: packet queue full, waiting for consumption (audio=%d)\n", audio_packets);
+		_abr_update( s, 0, 1 );
 		return FF_PARSE_WAIT;
 	}
 
@@ -1999,6 +2113,7 @@ DBGP2 serprintf("FFMPEG full %d %d %d %d\r\n", ff_p->aq.mem_used, ff_p->vq.mem_u
 DBGP serprintf("FFMPEG: sleep\r\n");
 			ff_p->sleeping = 1;
 		}
+		_abr_update( s, 0, 1 );
 		return FF_PARSE_WAIT;
 	}
 
@@ -2010,7 +2125,9 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 	int diag_video_queue = trace_demux ? queue_packets(&ff_p->vq) : -1;
 	int64_t diag_bytes_before = trace_demux && fmt->pb ? fmt->pb->bytes_read : -1;
 	slow_call_diag_t demux_diag = slow_call_diag_begin(trace_demux);
+	int read_start = ff_p->abr ? atime() : 0;
 	int result = av_read_frame(fmt, &packet);
+	int read_ms = ff_p->abr ? atime() - read_start : 0;
 	slow_call_diag_end(demux_diag, "av_read_frame", result,
 		demux_diag.active && fmt->pb && diag_bytes_before >= 0 ? fmt->pb->bytes_read - diag_bytes_before : -1,
 		diag_audio_queue, diag_video_queue);
@@ -2035,11 +2152,26 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 			return FF_PARSE_WAIT;
 		}
 		if (result != AVERROR_EOF) return parser_input_error(s, result, demux_result);
+		if (_abr_flush(s, audio_starved))
+			return FF_PARSE_ERROR;
 		s->video_parse_end = s->audio_parse_end = 1;
 		return FF_PARSE_END;
 	}
 
 	int stream = packet.stream_index;
+	if( ff_p->abr ) {
+		int program = hls_abr_program( ff_p->abr );
+		int action = hls_abr_filter( ff_p->abr, &packet, &stream );
+		if( action == HLS_ABR_SPLICE && _abr_splice( s, audio_starved ) )
+			goto QueueError;
+		if( program != hls_abr_program( ff_p->abr ) )
+			_log_variant( s, "now at", hls_abr_program( ff_p->abr ) );
+		_abr_update( s, read_ms, 0 );
+		if( action != HLS_ABR_KEEP ) {
+			av_packet_unref(&packet);
+			return FF_PARSE_PROGRESS;
+		}
+	}
 DBGP3 serprintf("%8d/%8d/%8d  %4d/%4d/%4d  ", 
 			ff_p->aq.mem_used, ff_p->vq.mem_used, ff_p->sq.mem_used, 
 			ff_p->aq.packets,  ff_p->vq.packets,  ff_p->sq.packets );
@@ -2243,6 +2375,9 @@ DBGP serprintf("FFMPEG: new pos: %lld\r\n", new_pos );
 		new_pos = ((INT64)time + ff_p->start_time) * AV_TIME_BASE / 1000;
 		DBGP serprintf( "FFMPEG: new time: %lld\r\n", new_pos );
 	}
+
+	if( ff_p->abr )
+		hls_abr_seek( ff_p->abr );
 
 	int64_t seek_min    = dir == STREAM_SEEK_FORWARD ? new_pos : INT64_MIN;
 	int64_t seek_max    = dir == STREAM_SEEK_BACKWARD ? new_pos : INT64_MAX;

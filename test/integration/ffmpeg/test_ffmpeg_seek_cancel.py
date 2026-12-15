@@ -24,6 +24,7 @@ class FfmpegSeekCancelTest(unittest.TestCase):
 #include <libavutil/mem.h>
 enum { FF_PARSE_ERROR = -1, FF_PARSE_PROGRESS = 0, FF_PARSE_END = 1, FF_PARSE_WAIT = 2 };
 typedef struct { int parser_interrupt, abort, video_parse_end, audio_parse_end; } STREAM;
+#define _abr_flush(s, starved) 0
 static int stream_abort(STREAM *s) { return s->abort; }
 static int last_error;
 static int parser_input_error(STREAM *s, int result, int demux_result) {

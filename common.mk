@@ -147,6 +147,7 @@ CSRC_STREAM_IO = \
 CSRC_STREAM_PARSER = \
 	stream_parser.c \
 	stream_parser_ffmpeg.c \
+	hls_abr.c \
 	dts.c
 	
 CSRC_STREAM_CODEC = \

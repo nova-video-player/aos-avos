@@ -399,13 +399,18 @@ static int usable_below( const HLS_FETCH *f, int r )
 }
 
 // The quality of the next segment. Called with the mutex held, held is what the consumer buffers.
+static int may_switch( HLS_FETCH *f )
+{
+	return !f->params.can_switch || f->params.can_switch( f->params.opaque );
+}
+
 static int choose_rung( HLS_FETCH *f, int held )
 {
 	int64_t now = now_ms();
 	double est = estimate( f );
 	int cur = f->rung, target = -1, i, buffer = held + (int)f->queued_ms;
 
-	if( f->fast.weight <= 0 )
+	if( f->fast.weight <= 0 || !may_switch( f ) )
 		return cur;
 	for( i = 0; i < f->nb_rungs; i++ ) {
 		if( !f->rungs[i].unusable && f->rungs[i].bandwidth <= est * BANDWIDTH_FRACTION )
@@ -627,7 +632,7 @@ static int download_segment( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int ab
 		{
 			int64_t elapsed = now_ms() - t_first;
 			size_t got = e->size - first_bytes;
-			if( abandons < MAX_ABANDONS && got >= ABANDON_MIN_BYTES && elapsed >= ABANDON_MIN_MS ) {
+			if( abandons < MAX_ABANDONS && may_switch( f ) && got >= ABANDON_MIN_BYTES && elapsed >= ABANDON_MIN_MS ) {
 				double bps = got * 8000.0 / elapsed;
 				int64_t total = size_hint > (int64_t)e->size ? size_hint : (int64_t)e->size;
 				double remaining_ms = (total - (int64_t)e->size) * 8000.0 / bps;

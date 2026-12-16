@@ -147,7 +147,7 @@ CSRC_STREAM_IO = \
 CSRC_STREAM_PARSER = \
 	stream_parser.c \
 	stream_parser_ffmpeg.c \
-	hls_abr.c \
+	hls_fetch.c \
 	hls_params.c \
 	hls_playlist.c \
 	dts.c

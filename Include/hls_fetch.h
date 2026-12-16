@@ -42,6 +42,7 @@ typedef struct {
 	const AVDictionary *http;          // options for every request, copied
 	int  (*interrupt)( void *opaque ); // not 0 to abort waits of the reader
 	int  (*buffered_ms)( void *opaque );  // media the consumer holds, for the quality decisions
+	int  (*can_switch)( void *opaque );   // 0 while the consumer cannot follow a change of quality, NULL: always
 	void  *opaque;
 	int    max_height;                 // the best quality up to this height is played first
 	int    ahead_ms;                   // how far to download ahead, 0 for the default

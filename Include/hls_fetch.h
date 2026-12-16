@@ -1,0 +1,75 @@
+/*
+ * Copyright 2026 Courville Software
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#ifndef HLS_FETCH_H
+#define HLS_FETCH_H
+
+#include <libavformat/avformat.h>
+
+//	An HLS client that downloads the playlists and segments itself and hands them to ordinary
+//	demuxers, instead of FFmpeg's HLS demuxer.
+//
+//	What this makes possible that FFmpeg's demuxer does not:
+//	  - the download is measured while it runs, so that a slow one is noticed at once and can
+//	    be abandoned for the same segment of a lower quality,
+//	  - qualities are switched at segment boundaries. Each quality has its own demuxer that is
+//	    fed the segments of that quality only, so nothing has to be spliced, and live fragmented
+//	    MP4 can switch like anything else.
+//
+//	Only playlists it fully understands are handled. hls_fetch_open() returns NULL for the others
+//	(a media playlist, encrypted, discontinuities, separate audio or subtitle playlists, ...)
+//	and says why, the caller plays those with FFmpeg's demuxer.
+//
+//	Packets come out with the stream indexes and time bases of the format returned by
+//	hls_fetch_open_input(), whatever quality they are from.
+
+typedef struct HLS_FETCH HLS_FETCH;
+
+typedef struct {
+	const AVDictionary *http;          // options for every request, copied
+	int  (*interrupt)( void *opaque ); // not 0 to abort waits of the reader
+	int  (*buffered_ms)( void *opaque );  // media the consumer holds, for the quality decisions
+	void  *opaque;
+	int    max_height;                 // the best quality up to this height is played first
+	int    ahead_ms;                   // how far to download ahead, 0 for the default
+} HLS_FETCH_PARAMS;
+
+// Fetches the master playlist and the first media playlist. NULL when it cannot be played here,
+// *why_not then holds a short reason (a constant string), or "error" when the download failed.
+HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, const char **why_not );
+
+// Opens the demuxer of the first segments in *fmt, allocating it when *fmt is NULL. The caller
+// probes its streams as for any input, then reads with hls_fetch_read().
+int hls_fetch_open_input( HLS_FETCH *fetch, AVFormatContext **fmt, AVDictionary **options );
+
+// Like av_read_frame().
+int hls_fetch_read( HLS_FETCH *fetch, AVPacket *packet );
+
+// Like avformat_seek_file() to ts_us: the next packets are those from the last key frame at or
+// before it. ts_us is in the timestamps of the packets (start_time of the format included).
+// Not possible for live streams.
+int hls_fetch_seek( HLS_FETCH *fetch, int64_t ts_us );
+
+int64_t hls_fetch_duration_ms( const HLS_FETCH *fetch );   // 0 for live streams
+int     hls_fetch_is_live( const HLS_FETCH *fetch );
+
+// Number of quality changes so far, and the height and bandwidth of the quality being read.
+int     hls_fetch_switches( const HLS_FETCH *fetch );
+void    hls_fetch_quality( const HLS_FETCH *fetch, int *height, int64_t *bandwidth );
+
+void    hls_fetch_close( HLS_FETCH **fetch );
+
+#endif

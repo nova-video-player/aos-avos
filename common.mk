@@ -148,6 +148,8 @@ CSRC_STREAM_PARSER = \
 	stream_parser.c \
 	stream_parser_ffmpeg.c \
 	hls_abr.c \
+	hls_params.c \
+	hls_playlist.c \
 	dts.c
 	
 CSRC_STREAM_CODEC = \

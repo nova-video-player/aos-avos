@@ -402,6 +402,8 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 					maps[m->nb_maps].url = hls_resolve_url( base, uri );
 					maps[m->nb_maps].offset = -1;
 					maps[m->nb_maps].length = -1;
+					maps[m->nb_maps].data = NULL;
+					maps[m->nb_maps].size = 0;
 					if( byterange )
 						file_from_range( &maps[m->nb_maps], byterange, &none );
 					map = m->nb_maps++;
@@ -431,7 +433,10 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 			s->file.offset = has_range ? range.offset : -1;
 			s->file.length = has_range ? range.length : -1;
 			s->seq = seq++;
+			s->file.data = NULL;
+			s->file.size = 0;
 			s->duration_ms = duration_ms;
+			s->time_ms = m->total_ms;
 			s->map = map;
 			s->discontinuity = discontinuity;
 			m->total_ms += duration_ms;
@@ -461,9 +466,11 @@ void hls_media_free( HLS_MEDIA *m )
 	if( !m )
 		return;
 	for( i = 0; i < m->nb_segments; i++ )
-		free( m->segments[i].file.url );
-	for( i = 0; i < m->nb_maps; i++ )
+		free( m->segments[i].file.url ), free( m->segments[i].file.data );
+	for( i = 0; i < m->nb_maps; i++ ) {
 		free( m->maps[i].url );
+		free( m->maps[i].data );
+	}
 	free( m->segments );
 	free( m->maps );
 	free( m );

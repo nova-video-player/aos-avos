@@ -35,6 +35,8 @@
 #include "dts.h"
 #include "stream_fd.h"
 #include "hls_fetch.h"
+#include "hls_stream.h"
+#include "stream_manifest.h"
 
 #if defined(__APPLE__) && !defined(pread64)
 #define pread64 pread
@@ -226,7 +228,7 @@ typedef struct FF_PRIV
 	int 		need_key;
 	int 		last_audio_time;
 
-	HLS_FETCH	*hls;	// the stream is played by hls_fetch.c instead of an FFmpeg demuxer
+	HLS_STREAM	*hls;	// the stream is played by the segment fetcher (hls_stream.c) instead of an FFmpeg demuxer
 
 	int		apid;
 	int		vpid;
@@ -1297,19 +1299,22 @@ static int ff_hls_fetch = 1;
 
 DECLARE_DEBUG_PARAM( "ffhf", ff_hls_fetch );
 
-// Streams of HLS playlists that hls_fetch.c can play, in automatic quality, are played by it:
-// it follows the speed of the connection per segment, which FFmpeg's demuxer cannot.
-static HLS_FETCH *_open_hls_fetch( STREAM *s, int flags )
+// Adaptive streams that the segment fetcher can play are played by it: HLS playlists in automatic
+// quality, DASH and Smooth Streaming manifests. It follows the speed of the connection per
+// segment, which FFmpeg's demuxers cannot.
+static HLS_STREAM *_open_hls_fetch( STREAM *s, int flags )
 {
 	HLS_FETCH_PARAMS params;
 	AVDictionary *http = NULL;
 	const char *why = NULL;
-	HLS_FETCH *hls;
+	HLS_STREAM *hls;
 	int max_height;
+	int64_t bandwidth = player_option( &s->src, "extra_hls_bandwidth", 0 );
+	int manifest = stream_manifest_kind( s->src.url );
 	char *lower, *p;
 	int is_playlist;
 
-	if( !ff_hls_fetch || (flags & STREAM_PARSER_THUMB) || player_option( &s->src, "extra_hls_bandwidth", 0 ) > 0 )
+	if( !ff_hls_fetch || (flags & STREAM_PARSER_THUMB) )
 		return NULL;
 	lower = astrdup( s->src.url );
 	if( !lower )
@@ -1318,7 +1323,8 @@ static HLS_FETCH *_open_hls_fetch( STREAM *s, int flags )
 		*p = tolower( (unsigned char)*p );
 	is_playlist = strstr( lower, ".m3u8" ) != NULL;
 	afree( lower );
-	if( !is_playlist )
+	// HLS in a quality of the user's choice stays with FFmpeg's demuxer, the manifests have no other
+	if( !manifest && (!is_playlist || bandwidth > 0) )
 		return NULL;
 
 	ffmpeg_set_http_options( &http, &s->src );
@@ -1330,12 +1336,13 @@ static HLS_FETCH *_open_hls_fetch( STREAM *s, int flags )
 	params.can_switch = hls_fetch_can_switch_cb;
 	params.opaque = s;
 	params.max_height = max_height > 0 ? max_height : 0;
-	hls = hls_fetch_open( s->src.url, &params, &why );
+	params.fixed_bandwidth = bandwidth > 0 ? bandwidth : 0;
+	hls = hls_stream_open( s->src.url, &params, &why );
 	av_dict_free( &http );
 	if( hls )
-		serprintf( "FFMPEG: HLS played by the segment fetcher\n" );
+		serprintf( "FFMPEG: adaptive stream played by the segment fetcher\n" );
 	else
-		serprintf( "FFMPEG: HLS fetcher not used: %s\n", why ? why : "?" );
+		serprintf( "FFMPEG: segment fetcher not used: %s\n", why ? why : "?" );
 	return hls;
 }
 
@@ -1421,13 +1428,13 @@ DBGP serprintf("max_delay: %d\n", ff_p->fmt->max_delay);
 DBGP serprintf("FFMPEG: opening url [%s]\r\n", s->src.url);
 
 	ff_p->hls = _open_hls_fetch( s, flags );
-	int open_failed = ff_p->hls ? hls_fetch_open_input( ff_p->hls, &ff_p->fmt, &ff_p->fmt_opts ) < 0 :
+	int open_failed = ff_p->hls ? hls_stream_open_input( ff_p->hls, &ff_p->fmt, &ff_p->fmt_opts ) < 0 :
 			ffmpeg_open_input(ff_p, s->src.url, &ff_p->fmt_opts) != 0;
 	if( open_failed && ff_p->hls && !stream_abort( s ) && !s->parser_interrupt ) {
 		// whatever the fetcher could not open, FFmpeg's own HLS demuxer may
 serprintf("FFMPEG: segment fetcher could not open [%s], using FFmpeg's HLS demuxer\r\n", s->src.url);
-		if( ff_p->fmt ) avformat_close_input( &ff_p->fmt );
-		hls_fetch_close( &ff_p->hls );
+		if( ff_p->fmt ) hls_stream_close_input( ff_p->hls, &ff_p->fmt );
+		hls_stream_close( &ff_p->hls );
 		av_dict_free( &ff_p->fmt_opts );
 		ff_p->fmt = avformat_alloc_context();
 		if( !ff_p->fmt ) goto ErrorExit4;
@@ -1472,16 +1479,16 @@ DBGP serprintf("info\r\n");
 			}
 			afree(opts);
 		}
-	} else {
-		// Normal mode: analyze all streams
+	} else if( !(ff_p->hls && hls_stream_probed( ff_p->hls )) ) {
+		// Normal mode: analyze all streams (the segment fetcher did it for a stream in two parts)
 		if (avformat_find_stream_info(ff_p->fmt, NULL) < 0) {
 			printf("FFMPEG: cannot find stream info\r\n");
 		}
 	}
 
-	if( ff_p->hls && hls_fetch_duration_ms( ff_p->hls ) > 0 ) {
+	if( ff_p->hls && hls_stream_duration_ms( ff_p->hls ) > 0 ) {
 		// the demuxer only saw the first segments
-		ff_p->fmt->duration = hls_fetch_duration_ms( ff_p->hls ) * 1000;
+		ff_p->fmt->duration = hls_stream_duration_ms( ff_p->hls ) * 1000;
 	}
 
 	if (_parse_format(ff_p)) goto ErrorExit4;
@@ -1520,8 +1527,11 @@ DBGP serprintf("info\r\n");
 
 ErrorExit4:
 ErrorExit3:
-	if (ff_p->fmt) avformat_close_input(&ff_p->fmt);
-	hls_fetch_close( &ff_p->hls );
+	if (ff_p->fmt) {
+		if( ff_p->hls ) hls_stream_close_input( ff_p->hls, &ff_p->fmt );
+		else avformat_close_input(&ff_p->fmt);
+	}
+	hls_stream_close( &ff_p->hls );
 	ffmpeg_close_fd_input(ff_p);
 	av_dict_free(&ff_p->fmt_opts);
 	avformat_network_deinit();
@@ -1550,9 +1560,10 @@ serprintf("FFMPEG: not open!\r\n" );
 	if( ff_p ) {
 		if( ff_p->fmt ) {
 			// Close the video file
-			avformat_close_input(&ff_p->fmt);
+			if( ff_p->hls ) hls_stream_close_input( ff_p->hls, &ff_p->fmt );
+			else avformat_close_input(&ff_p->fmt);
 		}
-		hls_fetch_close( &ff_p->hls );
+		hls_stream_close( &ff_p->hls );
 
 
 		ffmpeg_close_fd_input(ff_p);
@@ -2125,7 +2136,7 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 	int diag_video_queue = trace_demux ? queue_packets(&ff_p->vq) : -1;
 	int64_t diag_bytes_before = trace_demux && fmt->pb ? fmt->pb->bytes_read : -1;
 	slow_call_diag_t demux_diag = slow_call_diag_begin(trace_demux);
-	int result = ff_p->hls ? hls_fetch_read( ff_p->hls, &packet ) : av_read_frame(fmt, &packet);
+	int result = ff_p->hls ? hls_stream_read( ff_p->hls, &packet ) : av_read_frame(fmt, &packet);
 	slow_call_diag_end(demux_diag, "av_read_frame", result,
 		demux_diag.active && fmt->pb && diag_bytes_before >= 0 ? fmt->pb->bytes_read - diag_bytes_before : -1,
 		diag_audio_queue, diag_video_queue);
@@ -2297,7 +2308,7 @@ static int _pauseable( STREAM *s )
 static int _seekable(STREAM *s)
 {
 	if (s->etype == ETYPE_RTSP) return 0;
-	if (ff_p->hls) return !hls_fetch_is_live( ff_p->hls );
+	if (ff_p->hls) return !hls_stream_is_live( ff_p->hls );
 	AVFormatContext *fmt = ff_p->fmt;
 	if (fmt->pb) return !!(fmt->pb->seekable & AVIO_SEEKABLE_NORMAL);
 	// Demuxers such as HLS own their I/O and provide timestamp seeks.
@@ -2363,7 +2374,7 @@ DBGP serprintf("FFMPEG: new pos: %lld\r\n", new_pos );
 	int64_t seek_min    = dir == STREAM_SEEK_FORWARD ? new_pos : INT64_MIN;
 	int64_t seek_max    = dir == STREAM_SEEK_BACKWARD ? new_pos : INT64_MAX;
 
-	int ret = ff_p->hls ? hls_fetch_seek( ff_p->hls, new_pos ) :
+	int ret = ff_p->hls ? hls_stream_seek( ff_p->hls, new_pos ) :
 		avformat_seek_file( fmt, -1, seek_min, new_pos, seek_max, av_flags);
 
 	if( ret < 0 && !ff_p->hls ) {

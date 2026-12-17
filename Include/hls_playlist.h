@@ -17,6 +17,7 @@
 #ifndef HLS_PLAYLIST_H
 #define HLS_PLAYLIST_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 //	HLS playlist parsing (RFC 8216), only what the segment fetcher needs.
@@ -26,12 +27,15 @@ typedef struct {
 	char    *url;               // absolute
 	int64_t  offset;            // byte range, -1 when the whole file
 	int64_t  length;
+	uint8_t *data;              // when not NULL the file is this, size bytes, and url is not used
+	size_t   size;
 } HLS_FILE;
 
 typedef struct {
 	HLS_FILE file;
 	int64_t  seq;               // media sequence number
 	int      duration_ms;
+	int64_t  time_ms;           // start on the timeline of the stream
 	int      map;               // index in HLS_MEDIA.maps, -1 when none
 	int      discontinuity;     // the segment follows a discontinuity
 } HLS_SEGMENT;

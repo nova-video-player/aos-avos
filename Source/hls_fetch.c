@@ -93,6 +93,12 @@ struct HLS_FETCH {
 	HLS_FETCH_PARAMS params;
 	AVDictionary    *http;
 	HLS_MASTER      *master;
+	int              own_master;
+	HLS_FETCH_SOURCE source;        // when the qualities come from a manifest and not a playlist
+	int              has_source;
+	int              min_rungs;
+	int              audio;
+	int64_t          first_ms;      // timeline position of the first segment played
 	Rung            *rungs;
 	int              nb_rungs;
 	int              live;
@@ -181,34 +187,40 @@ static int interrupt_download( void *opaque )
 }
 
 // Opens one file. The range is applied with the options of the http protocol.
-static int open_file( HLS_FETCH *f, const char *url, int64_t offset, int64_t length, AVIOContext **pb )
+static int open_url( const AVDictionary *http, AVIOInterruptCB *cb, const char *url, int64_t offset, int64_t length,
+		AVIOContext **pb )
 {
 	AVDictionary *options = NULL;
-	AVIOInterruptCB cb = { interrupt_download, f };
 	int ret;
 
-	av_dict_copy( &options, f->http, 0 );
+	av_dict_copy( &options, http, 0 );
 	if( offset >= 0 ) {
 		av_dict_set_int( &options, "offset", offset, 0 );
 		if( length > 0 )
 			av_dict_set_int( &options, "end_offset", offset + length, 0 );
 	}
-	ret = avio_open2( pb, url, AVIO_FLAG_READ, &cb, &options );
+	ret = avio_open2( pb, url, AVIO_FLAG_READ, cb, &options );
 	av_dict_free( &options );
 	return ret;
 }
 
-// Reads a whole small file. Returns a NUL terminated buffer, *final_url (malloc()ed) tells where
-// it came from after redirects.
-static uint8_t *fetch_small( HLS_FETCH *f, const char *url, size_t max, size_t *size, char **final_url )
+static int open_file( HLS_FETCH *f, const char *url, int64_t offset, int64_t length, AVIOContext **pb )
+{
+	AVIOInterruptCB cb = { interrupt_download, f };
+	return open_url( f->http, &cb, url, offset, length, pb );
+}
+
+uint8_t *hls_http_get( const AVDictionary *http, int (*interrupt)( void * ), void *opaque, const char *url,
+		int64_t offset, int64_t length, size_t max, size_t *size, char **final_url )
 {
 	AVIOContext *pb;
+	AVIOInterruptCB cb = { interrupt, opaque };
 	uint8_t *buffer = NULL;
 	size_t used = 0, cap = 0;
 	int attempt;
 
 	for( attempt = 0; attempt < FETCH_RETRIES; attempt++ ) {
-		int ret = open_file( f, url, -1, -1, &pb );
+		int ret = open_url( http, &cb, url, offset, length, &pb );
 		if( ret >= 0 ) {
 			for( ;; ) {
 				if( used + CHUNK + 1 > cap ) {
@@ -245,7 +257,7 @@ static uint8_t *fetch_small( HLS_FETCH *f, const char *url, size_t max, size_t *
 			}
 			avio_closep( &pb );
 		}
-		if( FLAG_GET( f->stop ) || FLAG_GET( f->cancel ) )
+		if( interrupt && interrupt( opaque ) )
 			break;
 		used = 0;
 		if( attempt + 1 < FETCH_RETRIES )
@@ -253,6 +265,15 @@ static uint8_t *fetch_small( HLS_FETCH *f, const char *url, size_t max, size_t *
 	}
 	av_free( buffer );
 	return NULL;
+}
+
+static int interrupt_download( void *opaque );
+
+// Reads a whole small file. Returns a NUL terminated buffer, *final_url (malloc()ed) tells where
+// it came from after redirects.
+static uint8_t *fetch_small( HLS_FETCH *f, const char *url, size_t max, size_t *size, char **final_url )
+{
+	return hls_http_get( f->http, interrupt_download, f, url, -1, -1, max, size, final_url );
 }
 
 // ---------------------------------------------------------------- estimate
@@ -318,12 +339,18 @@ static int load_media( HLS_FETCH *f, int r, int force )
 
 	if( rung->media && !force && (!f->live || now_ms() - rung->media_time < rung->media->target_ms / 2) )
 		return 0;
-	text = fetch_small( f, rung->variant->url, MAX_PLAYLIST_BYTES, &size, &final_url );
-	if( !text )
-		return AVERROR(EIO);
-	media = hls_parse_media( (char *)text, final_url ? final_url : rung->variant->url );
-	av_free( text );
-	free( final_url );
+	if( f->has_source ) {
+		media = f->source.load( f->source.opaque, (int)(rung->variant - f->master->variants), force || !rung->media );
+		if( !media )
+			return AVERROR(EIO);
+	} else {
+		text = fetch_small( f, rung->variant->url, MAX_PLAYLIST_BYTES, &size, &final_url );
+		if( !text )
+			return AVERROR(EIO);
+		media = hls_parse_media( (char *)text, final_url ? final_url : rung->variant->url );
+		av_free( text );
+		free( final_url );
+	}
 	if( !media )
 		return AVERROR_INVALIDDATA;
 	if( media->encrypted || media->discontinuities || media->nb_maps > 1 ) {
@@ -349,7 +376,7 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 		return AVERROR(ENOMEM );
 	for( i = 0; i < m->nb_variants; i++ ) {
 		HLS_VARIANT *v = &m->variants[i];
-		int fam = codec_family( v->codecs );
+		int fam = f->audio ? 0 : codec_family( v->codecs );
 		int dup = 0, k;
 		if( fam < 0 || !v->bandwidth )
 			continue;
@@ -362,7 +389,7 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 		rungs[n].height = v->height;
 		n++;
 	}
-	if( n < 2 ) {
+	if( n < f->min_rungs ) {
 		av_free( rungs );
 		return AVERROR_PATCHWELCOME;
 	}
@@ -371,14 +398,24 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 	f->nb_rungs = n;
 	for( i = 0; i < n; i++ )
 		order[i] = i;
-	start = rung_by_height( f, order, n, max_height );
+	if( f->audio ) {
+		start = n - 1;
+	} else if( f->params.fixed_bandwidth > 0 ) {
+		// the user chose a quality: exactly that one or the best one below it
+		start = 0;
+		for( i = 0; i < n; i++ ) {
+			if( rungs[i].bandwidth <= f->params.fixed_bandwidth )
+				start = i;
+		}
+	} else
+		start = rung_by_height( f, order, n, max_height );
 	if( start < 0 )
 		start = 0;
 	start_height = rungs[start].height;
-	family = codec_family( rungs[start].variant->codecs );
+	family = f->audio ? 0 : codec_family( rungs[start].variant->codecs );
 	// the ladder is what the decoder opened for the start quality can follow
 	for( i = 0; i < n; i++ ) {
-		if( (family && codec_family( rungs[i].variant->codecs ) != family) ||
+		if( f->audio || f->params.fixed_bandwidth > 0 ? i != start : (family && codec_family( rungs[i].variant->codecs ) != family) ||
 				(start_height && rungs[i].height > start_height) || i > start )
 			rungs[i].unusable = 1;
 	}
@@ -451,41 +488,53 @@ static void note_switch( HLS_FETCH *f, int to, const char *why, int held )
 
 // ---------------------------------------------------------------- segments
 
+// The segment a live stream starts with: the one holding start_ms when given, else the one
+// LIVE_EDGE_SEGMENTS from the end.
+static int live_start_index( const HLS_MEDIA *media, int64_t start_ms )
+{
+	int i;
+	if( start_ms >= 0 ) {
+		for( i = 0; i < media->nb_segments; i++ ) {
+			if( media->segments[i].time_ms + media->segments[i].duration_ms > start_ms )
+				return i;
+		}
+	}
+	return media->nb_segments > LIVE_EDGE_SEGMENTS ? media->nb_segments - LIVE_EDGE_SEGMENTS : 0;
+}
+
 // Index of the segment to download next in the playlist of rung r: -1 when it is not there
-// yet (live), -2 when there are no more. Sets *start_ms.
+// yet (live), -2 when there are no more. Sets *start_ms to where it starts on the timeline.
 static int find_segment( HLS_FETCH *f, int r, int64_t *start_ms )
 {
 	const HLS_MEDIA *media = f->rungs[r].media;
 	int i;
 
+	if( !media->nb_segments )
+		return f->live && !media->ended ? -1 : -2;
 	if( f->live ) {
-		int64_t idx;
 		if( !f->positioned ) {
-			f->next_seq = media->segments[media->nb_segments > LIVE_EDGE_SEGMENTS ?
-				media->nb_segments - LIVE_EDGE_SEGMENTS : 0].seq;
+			int k = live_start_index( media, f->source.start_ms );
+			f->next_seq = media->segments[k].seq;
 			f->positioned = 1;
 		}
-		if( f->next_seq < media->segments[0].seq ) {
+		for( i = 0; i < media->nb_segments && media->segments[i].seq < f->next_seq; i++ ) ;
+		if( i < media->nb_segments && i == 0 && media->segments[0].seq > f->next_seq )
 			logf_( AV_LOG_WARNING, "HLS fetch: fell behind the live playlist, skipping %lld segments\n",
 				(long long)(media->segments[0].seq - f->next_seq) );
-			f->next_seq = media->segments[0].seq;
-		}
-		idx = f->next_seq - media->segments[0].seq;
-		if( idx >= media->nb_segments )
+		if( i >= media->nb_segments )
 			return media->ended ? -2 : -1;
-		*start_ms = 0;
-		return (int)idx;
+		*start_ms = media->segments[i].time_ms;
+		return i;
 	} else {
-		int64_t t = 0, best_gap = INT64_MAX;
+		int64_t best_gap = INT64_MAX;
 		int best = -1;
 		for( i = 0; i < media->nb_segments; i++ ) {
-			int64_t gap = llabs( t - f->next_ms );
+			int64_t gap = llabs( media->segments[i].time_ms - f->next_ms );
 			if( gap < best_gap ) {
 				best_gap = gap;
 				best = i;
-				*start_ms = t;
+				*start_ms = media->segments[i].time_ms;
 			}
-			t += media->segments[i].duration_ms;
 		}
 		if( best < 0 || best_gap > media->segments[best].duration_ms / 2 )
 			return -2;
@@ -504,6 +553,13 @@ static int load_init( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, uint8_t **ini
 	if( seg->map < 0 )
 		return 0;
 	map = &rung->media->maps[seg->map];
+	if( map->data ) {
+		*init = av_memdup( map->data, map->size );
+		if( !*init && map->size )
+			return AVERROR(ENOMEM);
+		*size = map->size;
+		return 0;
+	}
 	if( !rung->init || !rung->init_url || strcmp( rung->init_url, map->url ) || rung->init_offset != map->offset ) {
 		AVIOContext *pb;
 		uint8_t *buffer = NULL;
@@ -780,6 +836,21 @@ static void *download_thread( void *arg )
 			double secs = e->size * 8.0 / rate;
 			ewma_add( &f->fast, rate, secs );
 			ewma_add( &f->slow, rate, secs );
+		}
+		if( f->has_source && f->source.filter ) {
+			// a manifest format whose segments need work before a demuxer takes them
+			uint8_t *data = e->data;
+			size_t size = e->size;
+			if( f->source.filter( f->source.opaque, (int)(f->rungs[r].variant - f->master->variants), &copy, &data, &size ) < 0 ) {
+				entry_free( e );
+				ret = AVERROR_INVALIDDATA;
+				goto failed;
+			}
+			if( data != e->data ) {
+				av_free( e->data );
+				e->data = data;
+			}
+			e->size = size;
 		}
 		e->start_ms = start_ms;
 		if( f->live )
@@ -1288,12 +1359,13 @@ int hls_fetch_read( HLS_FETCH *f, AVPacket *packet )
 
 int hls_fetch_seek( HLS_FETCH *f, int64_t ts_us )
 {
-	int64_t position_ms = (ts_us - (f->main && f->main->start_time != AV_NOPTS_VALUE ? f->main->start_time : 0)) / 1000;
+	int64_t position_ms = (ts_us - (f->main && f->main->start_time != AV_NOPTS_VALUE ? f->main->start_time : 0)) / 1000
+		+ f->first_ms;
 	unsigned k;
 	int has_video = 0;
 
 	const HLS_MEDIA *media;
-	int64_t t = 0, start = 0;
+	int64_t start = f->first_ms;
 	int i;
 
 	if( f->live )
@@ -1316,10 +1388,9 @@ int hls_fetch_seek( HLS_FETCH *f, int64_t ts_us )
 	pthread_mutex_lock( &f->mutex );
 	media = f->rungs[f->ref_rung].media;
 	for( i = 0; i < media->nb_segments; i++ ) {
-		if( t > position_ms )
+		if( media->segments[i].time_ms > position_ms )
 			break;
-		start = t;
-		t += media->segments[i].duration_ms;
+		start = media->segments[i].time_ms;
 	}
 	while( f->head ) {
 		Entry *e = f->head;
@@ -1363,6 +1434,9 @@ void hls_fetch_quality( const HLS_FETCH *f, int *height, int64_t *bandwidth )
 	*bandwidth = f->rungs[r].bandwidth;
 }
 
+
+void hls_fetch_close( HLS_FETCH **pf );
+
 static HLS_FETCH *fail( HLS_FETCH *f, const char **why_not, const char *why )
 {
 	if( why_not )
@@ -1371,23 +1445,74 @@ static HLS_FETCH *fail( HLS_FETCH *f, const char **why_not, const char *why )
 	return NULL;
 }
 
-HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, const char **why_not )
+static HLS_FETCH *fetch_alloc( const HLS_FETCH_PARAMS *params )
 {
 	HLS_FETCH *f = av_mallocz( sizeof(*f) );
-	uint8_t *text;
-	size_t size;
-	char *final_url = NULL;
-	int kind, ret;
 
 	if( !f )
 		return NULL;
 	f->params = *params;
 	f->seek_us = AV_NOPTS_VALUE;
+	f->source.start_ms = -1;
+	f->min_rungs = 2;
 	av_dict_copy( &f->http, params->http, 0 );
 	pthread_mutex_init( &f->mutex, NULL );
 	pthread_cond_init( &f->cond, NULL );
 	f->fast.half_life = 3;
 	f->slow.half_life = 8;
+	return f;
+}
+
+// The qualities are known: loads the first playlist and starts downloading.
+static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_not )
+{
+	const HLS_MEDIA *media;
+	int ret;
+
+	if( build_ladder( f, max_height ) < 0 )
+		return fail( f, why_not, f->min_rungs > 1 ? "fewer than two usable qualities" : "no usable track" );
+	ret = load_media( f, f->rung, 0 );
+	if( ret == AVERROR_PATCHWELCOME )
+		return fail( f, why_not, "encrypted, discontinuities or several initialization sections" );
+	if( ret < 0 )
+		return fail( f, why_not, "error" );
+	f->ref_rung = f->rung;
+	media = f->rungs[f->rung].media;
+	if( !media->nb_segments )
+		return fail( f, why_not, "no segments" );
+	f->live = !media->ended;
+	f->total_ms = media->total_ms;
+	f->first_ms = media->segments[0].time_ms;
+	f->next_ms = f->first_ms;
+	if( f->live ) {
+		// the position is fixed now so that another track can start at the same place
+		int k = live_start_index( media, f->source.start_ms );
+		f->next_seq = media->segments[k].seq;
+		f->positioned = 1;
+		f->first_ms = media->segments[k].time_ms;
+	}
+	f->last_switch = now_ms();
+	f->up_wait = UP_WAIT_MS;
+	logf_( AV_LOG_INFO, "HLS fetch: %d %s, starting at %dp %lld bit/s, %s\n", f->nb_rungs,
+		f->audio ? "audio qualities" : "qualities", f->rungs[f->rung].height,
+		(long long)f->rungs[f->rung].bandwidth, f->live ? "live" : "on demand" );
+	if( pthread_create( &f->thread, NULL, download_thread, f ) )
+		return fail( f, why_not, "error" );
+	f->thread_started = 1;
+	return f;
+}
+
+HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, const char **why_not )
+{
+	HLS_FETCH *f = fetch_alloc( params );
+	uint8_t *text;
+	size_t size;
+	char *final_url = NULL;
+	int kind;
+
+	if( !f )
+		return NULL;
+	f->own_master = 1;
 	if( av_strncasecmp( url, "http://", 7 ) && av_strncasecmp( url, "https://", 8 ) )
 		return fail( f, why_not, "not an http URL" );
 	text = fetch_small( f, url, MAX_PLAYLIST_BYTES, &size, &final_url );
@@ -1408,24 +1533,27 @@ HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, cons
 		return fail( f, why_not, "separate audio playlists" );
 	if( f->master->subtitle_renditions )
 		return fail( f, why_not, "subtitle playlists" );
-	if( build_ladder( f, params->max_height ) < 0 )
-		return fail( f, why_not, "fewer than two usable qualities" );
-	ret = load_media( f, f->rung, 0 );
-	if( ret == AVERROR_PATCHWELCOME )
-		return fail( f, why_not, "encrypted, discontinuities or several initialization sections" );
-	if( ret < 0 )
-		return fail( f, why_not, "error" );
-	f->ref_rung = f->rung;
-	f->live = !f->rungs[f->rung].media->ended;
-	f->total_ms = f->rungs[f->rung].media->total_ms;
-	f->last_switch = now_ms();
-	f->up_wait = UP_WAIT_MS;
-	logf_( AV_LOG_INFO, "HLS fetch: %d qualities, starting at %dp %lld bit/s, %s\n", f->nb_rungs,
-		f->rungs[f->rung].height, (long long)f->rungs[f->rung].bandwidth, f->live ? "live" : "on demand" );
-	if( pthread_create( &f->thread, NULL, download_thread, f ) )
-		return fail( f, why_not, "error" );
-	f->thread_started = 1;
-	return f;
+	return fetch_start( f, params->max_height, why_not );
+}
+
+HLS_FETCH *hls_fetch_open_source( const HLS_FETCH_SOURCE *source, const HLS_FETCH_PARAMS *params, const char **why_not )
+{
+	HLS_FETCH *f = fetch_alloc( params );
+
+	if( !f )
+		return NULL;
+	f->source = *source;
+	f->has_source = 1;
+	f->master = source->master;
+	f->audio = source->audio;
+	if( f->audio )
+		f->min_rungs = 1;
+	return fetch_start( f, params->max_height, why_not );
+}
+
+int64_t hls_fetch_start_ms( const HLS_FETCH *f )
+{
+	return f->first_ms;
 }
 
 void hls_fetch_close( HLS_FETCH **pf )
@@ -1459,7 +1587,8 @@ void hls_fetch_close( HLS_FETCH **pf )
 	}
 	av_free( f->rungs );
 	av_free( f->map );
-	hls_master_free( f->master );
+	if( f->own_master )
+		hls_master_free( f->master );
 	av_dict_free( &f->http );
 	pthread_mutex_destroy( &f->mutex );
 	pthread_cond_destroy( &f->cond );

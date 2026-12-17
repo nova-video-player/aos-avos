@@ -34,6 +34,7 @@
 #include "util.h"
 #include "dts.h"
 #include "stream_fd.h"
+#include <ctype.h>
 #include "hls_fetch.h"
 #include "hls_stream.h"
 #include "stream_manifest.h"

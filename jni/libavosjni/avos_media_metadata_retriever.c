@@ -27,7 +27,6 @@
 #include "libavos.h"
 
 int jniThrowException(C_JNIEnv* env, const char* className, const char* msg);
-int jniGetFDFromFileDescriptor(C_JNIEnv* env, jobject fileDescriptor);
 
 static const avos_mr_handle_t *avos = NULL;
 static const avos_metadata_handle_t *avos_metadata = NULL;
@@ -253,17 +252,16 @@ Java_com_archos_medialib_AvosMediaMetadataRetriever_setDataSource(JNIEnv *env, j
 }
 
 void
-Java_com_archos_medialib_AvosMediaMetadataRetriever_setDataSourceFD(JNIEnv *env, jobject thiz, jobject fileDescriptor, jlong offset, jlong length)
+Java_com_archos_medialib_AvosMediaMetadataRetriever_nativeSetDataSourceFd(JNIEnv *env, jobject thiz, jint fd, jlong offset, jlong length)
 {
     ACQUIRE_MR();
     if (!mr)
         return;
 
-    if (fileDescriptor == NULL) {
-        jniThrowException(env, "java/lang/IllegalArgumentException", "fileDescriptor is NULL");
+    if (fd < 0) {
+        jniThrowException(env, "java/lang/IllegalArgumentException", "invalid file descriptor");
         return;
     }
-    int fd = jniGetFDFromFileDescriptor(env, fileDescriptor);
     CHECK(avos->setdatasource_fd(mr, fd, offset, length));
 }
 

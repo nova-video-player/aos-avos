@@ -38,6 +38,8 @@
 #define MAX_SEGMENTS        100000
 #define LIVE_WINDOW_MS      30000
 #define DEFAULT_UPDATE_MS   5000
+#define LL_SAFETY_MS        100     // a segment is not asked for before it is that long available
+#define LL_MIN_LATENCY_MS   1500
 
 typedef struct {
 	int aset, rep;                  // where in the Period the representation is
@@ -51,6 +53,8 @@ typedef struct {
 	pthread_mutex_t    mutex;
 	int64_t            loaded;      // when, ms
 	int                update_ms;
+	int64_t            clock_offset_ms;   // what the server's clock is ahead of ours
+	int64_t            clock_synced;      // when, ms (monotonic), 0 never
 	VariantRef        *refs[MANIFEST_TRACKS];
 	int                nb_refs[MANIFEST_TRACKS];
 	// the sidx of a representation does not change, keep it
@@ -213,6 +217,68 @@ static char *expand( const char *tpl, const char *id, int64_t bandwidth, int64_t
 	return out;
 }
 
+// ---------------------------------------------------------------- clock
+
+#define CLOCK_RESYNC_MS     (10 * 60 * 1000)
+
+// The time of the server. Live streams count the time since availabilityStartTime on its clock, a
+// device whose clock is a few seconds off would ask for segments that are not there yet.
+static void sync_clock( Dash *d )
+{
+	const XmlNode *root = d->root;
+	int i, n = xml_count( root, "UTCTiming" );
+
+	for( i = 0; i < n; i++ ) {
+		const XmlNode *t = xml_child_at( root, "UTCTiming", i );
+		const char *scheme = xml_attr( t, "schemeIdUri" ), *value = xml_attr( t, "value" );
+		int64_t server = -1;
+
+		if( !scheme || !value )
+			continue;
+		if( !strcmp( scheme, "urn:mpeg:dash:utc:direct:2014" ) ) {
+			server = parse_time( value );
+			if( server >= 0 ) {
+				d->clock_offset_ms = server - wall_ms();
+				d->clock_synced = mono_ms();
+				return;
+			}
+		} else if( !strcmp( scheme, "urn:mpeg:dash:utc:http-xsdate:2014" ) || !strcmp( scheme, "urn:mpeg:dash:utc:http-iso:2014" ) ) {
+			char *first = strdup( value ), *end, *url;
+			int64_t before, after;
+			size_t size;
+			uint8_t *body;
+
+			if( !first )
+				continue;
+			end = strchr( first, ' ' );
+			if( end )
+				*end = 0;
+			url = hls_resolve_url( d->url, first );
+			free( first );
+			if( !url )
+				continue;
+			before = wall_ms();
+			body = hls_http_get( d->io.http, d->io.interrupt, d->io.opaque, url, -1, -1, 256, &size, NULL );
+			after = wall_ms();
+			free( url );
+			if( body ) {
+				server = parse_time( (char *)body );
+				av_free( body );
+				if( server >= 0 ) {
+					d->clock_offset_ms = server - (before + after) / 2;
+					d->clock_synced = mono_ms();
+					return;
+				}
+			}
+		}
+	}
+}
+
+static int64_t utc_ms( const Dash *d )
+{
+	return wall_ms() + d->clock_offset_ms;
+}
+
 // ---------------------------------------------------------------- media of a representation
 
 typedef struct {
@@ -223,6 +289,10 @@ typedef struct {
 	int            live;
 	int64_t        period_start_ms;
 	int64_t        period_ms;       // duration of the period, -1 when unknown
+	int64_t        now_ms;          // time on the server's clock
+	int            progressive;     // the last segment is available while it is made
+	int64_t        live_edge_ms;
+	int            first_chunk_ms;
 } Context;
 
 static const XmlNode *inherited( const Context *c, const char *name )
@@ -411,19 +481,33 @@ static int media_from_template( Context *c, HLS_MEDIA *m, int *cap )
 	{
 		int64_t seg_ms = scale_ms( dur, timescale );
 		int64_t first = 0, last;
+		const char *ato = seg_attr( c, "SegmentTemplate", "availabilityTimeOffset" );
+		const char *complete = seg_attr( c, "SegmentTemplate", "availabilityTimeComplete" );
+		int64_t ato_ms = !ato ? 0 : !strcasecmp( ato, "INF" ) ? seg_ms : (int64_t)(atof( ato ) * 1000 + 0.5);
 		int64_t i;
 		if( seg_ms <= 0 )
 			return -1;
+		if( ato_ms > seg_ms )
+			ato_ms = seg_ms;
+		if( ato_ms < 0 )
+			ato_ms = 0;
+		c->progressive = c->live && ato_ms > 0 && complete && !strcasecmp( complete, "false" );
+		c->first_chunk_ms = (int)(seg_ms - ato_ms);
 		if( c->live ) {
 			int64_t ast = parse_time( xml_attr( c->mpd, "availabilityStartTime" ) );
 			int64_t depth = xml_attr( c->mpd, "timeShiftBufferDepth" ) ? parse_duration( xml_attr( c->mpd, "timeShiftBufferDepth" ) ) : LIVE_WINDOW_MS;
 			int64_t elapsed;
 			if( ast < 0 )
 				return -1;
-			elapsed = wall_ms() - ast - c->period_start_ms;
+			elapsed = c->now_ms - ast - c->period_start_ms;
 			if( depth < 0 || depth > 120000 )
 				depth = 120000;
-			last = elapsed / seg_ms - 2;      // complete, and a margin for clocks that differ
+			if( c->progressive ) {
+				// the segment being made is available after all but availabilityTimeOffset of its duration
+				last = (elapsed + ato_ms - LL_SAFETY_MS) / seg_ms - 1;
+				c->live_edge_ms = elapsed;
+			} else
+				last = (elapsed + ato_ms) / seg_ms - 2;      // complete, and a margin for clocks that differ
 			first = last - depth / seg_ms + 1;
 			if( first < 0 )
 				first = 0;
@@ -614,6 +698,7 @@ static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant,
 	c.bandwidth = attr_int( rep, "bandwidth", 0 );
 	type = xml_attr( mpd, "type" );
 	c.live = type && !strcmp( type, "dynamic" );
+	c.now_ms = utc_ms( d );
 	c.period_start_ms = xml_attr( period, "start" ) ? parse_duration( xml_attr( period, "start" ) ) : 0;
 	if( c.period_start_ms < 0 )
 		c.period_start_ms = 0;
@@ -656,6 +741,21 @@ static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant,
 	}
 	m->first_seq = m->segments[0].seq;
 	m->ended = !c.live;
+	if( c.progressive ) {
+		const XmlNode *sd = xml_child( mpd, "ServiceDescription" );
+		const XmlNode *lat = sd ? xml_child( sd, "Latency" ) : NULL;
+		const char *delay = xml_attr( mpd, "suggestedPresentationDelay" );
+		int64_t latency = lat ? attr_int( lat, "target", 0 ) : 0;
+
+		if( latency <= 0 && delay )
+			latency = parse_duration( delay );
+		if( latency <= 0 )
+			latency = 3 * m->target_ms;       // no better idea: a few segments
+		m->progressive = 1;
+		m->latency_ms = latency < LL_MIN_LATENCY_MS ? LL_MIN_LATENCY_MS : (int)latency;
+		m->live_edge_ms = c.live_edge_ms;
+		m->first_chunk_ms = c.first_chunk_ms;
+	}
 	for( i = 0; i < m->nb_segments; i++ ) {
 		int64_t end = m->segments[i].time_ms + m->segments[i].duration_ms;
 		if( end > total_end )
@@ -683,6 +783,8 @@ static HLS_MEDIA *dash_load( STREAM_MANIFEST *sm, int track, int variant, int fo
 				xml_free( d->root );
 				d->root = root;
 				d->loaded = mono_ms();
+				if( !d->clock_synced || mono_ms() - d->clock_synced >= CLOCK_RESYNC_MS || !strstr( (char *)text, "http-" ) )
+					sync_clock( d );
 				if( final_url ) {
 					free( d->url );
 					d->url = final_url;
@@ -887,6 +989,8 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 	if( d->update_ms < 1000 )
 		d->update_ms = 1000;
 	d->loaded = mono_ms();
+	if( sm->live )
+		sync_clock( d );
 	if( build_track( d, period, 0, MANIFEST_VIDEO, &sm->tracks[MANIFEST_VIDEO], &why ) < 0 ||
 			build_track( d, period, 1, MANIFEST_AUDIO, &sm->tracks[MANIFEST_AUDIO], &why ) < 0 )
 		goto fail;

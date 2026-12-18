@@ -85,6 +85,9 @@ static void dump( STREAM_MANIFEST *m )
 			printf("track %d variant %d bw %lld %dx%d codecs %s segments %d total %lld maps %d\n", t, v,
 				(long long)var->bandwidth, var->width, var->height, var->codecs, d ? d->nb_segments : -1,
 				d ? (long long)d->total_ms : -1, d ? d->nb_maps : -1);
+			if( d )
+				printf("  progressive %d latency %d first_chunk %d edge_after_last %d\n", d->progressive, d->latency_ms, d->first_chunk_ms,
+					d->nb_segments && d->live_edge_ms >= d->segments[d->nb_segments - 1].time_ms ? 1 : 0);
 			for( s = 0; d && s < d->nb_segments && s < 4; s++ )
 				printf("  seg seq %lld t %lld d %d %s\n", (long long)d->segments[s].seq, (long long)d->segments[s].time_ms,
 					d->segments[s].duration_ms, d->segments[s].file.url);
@@ -128,6 +131,19 @@ int main( int argc, char **argv )
 '''
 
 
+def live_mpd(ato, complete):
+    import time
+    ast = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 100))
+    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 7))     # the server is 7 s ahead
+    return f'''<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="{ast}" timeShiftBufferDepth="PT20S" minimumUpdatePeriod="PT2S">
+<ServiceDescription id="0"><Latency target="3000"/></ServiceDescription>
+<UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="{now}"/>
+<Period id="1" start="PT0S"><AdaptationSet mimeType="video/mp4">
+<SegmentTemplate timescale="1000" duration="2000" startNumber="0" {ato} {complete} initialization="i-$RepresentationID$.mp4" media="$RepresentationID$-$Number$.m4s"/>
+<Representation id="hi" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001f"/></AdaptationSet></Period></MPD>'''
+
+
 class Handler(BaseHTTPRequestHandler):
     files = {}
 
@@ -164,7 +180,9 @@ class StreamManifestTest(unittest.TestCase):
                         str(s / 'hls_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS,
-                         '/v.ism/Manifest': ISM}
+                         '/v.ism/Manifest': ISM,
+                         '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
+                         '/live.mpd': live_mpd('', '')}
         cls.server = HTTPServer(('127.0.0.1', 0), Handler)
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -203,6 +221,14 @@ class StreamManifestTest(unittest.TestCase):
         self.assertIn('not played: encrypted', self.run_exe('dash', '/enc.mpd'))
         self.assertIn('not played: several periods', self.run_exe('dash', '/per.mpd'))
         self.assertIn('not played: error', self.run_exe('dash', '/missing.mpd'))
+
+    def test_dash_low_latency(self):
+        # asked for while it is made, the latency of the manifest, and the server's clock (7 s ahead) used
+        out = self.run_exe('dash', '/ll.mpd')
+        self.assertIn('progressive 1 latency 3000 first_chunk 500 edge_after_last 1', out)
+        self.assertEqual(out.count('seg seq'), 4)
+        out = self.run_exe('dash', '/live.mpd')
+        self.assertIn('progressive 0 latency 0', out)
 
     def test_smooth(self):
         out = self.run_exe('smooth', '/v.ism/Manifest')

@@ -72,6 +72,13 @@ typedef struct {
 	int          part_target_ms;   // PART-TARGET, 0 when the playlist has no parts
 	int          part_hold_back_ms;// PART-HOLD-BACK, 0 when absent
 	int          skipped;          // a delta update (EXT-X-SKIP), not supported: the playlist is refused
+
+	// live streams of other manifests whose last segment may still be made: it is downloaded while it is
+	// produced (low latency DASH)
+	int          progressive;
+	int          latency_ms;       // how far behind the live edge to play, 0 when the manifest does not say
+	int64_t      live_edge_ms;     // the live edge, on the timeline of the segments
+	int          first_chunk_ms;   // how much of a segment is there when it can first be asked for
 } HLS_MEDIA;
 
 typedef struct {

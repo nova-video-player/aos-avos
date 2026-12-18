@@ -60,6 +60,11 @@
 #define MAX_ABANDONS        2
 #define LL_MAX_LAG_SEGMENTS 2       // low latency: further behind the live edge than this many segments and more is skipped
 #define LL_MIN_UP_BUFFER_MS 1500
+#define LL_BEHIND_FRACTION  0.3     // progressive: this much of a segment less than the producer made means the link is the limit
+#define PROBE_AFTER_SEGMENTS 4
+#define EARLY_RETRIES       25
+#define EARLY_RETRY_MS      200
+#define PROBE_BACKOFF_MS    15000
 
 typedef struct Entry {
 	struct Entry *next;
@@ -131,6 +136,9 @@ struct HLS_FETCH {
 	int              ll_lag_check;  // low latency: the position may be moved to the live edge
 	int              ll_block;      // the server holds playlist requests until what they ask for exists
 	int              up_buffer_ms;
+	int              clean_segments;    // progressive: segments in a row that the link kept up with
+	int64_t          probe_block_until;
+	int              probe_backoff_ms;
 	int              positioned;    // live: next_seq is set
 	int              rung;          // quality of the segments being downloaded
 	int              ref_rung;      // quality whose playlist is always loaded, for positions
@@ -375,7 +383,7 @@ static int load_media( HLS_FETCH *f, int r, int force )
 {
 	Rung *rung = &f->rungs[r];
 
-	if( rung->media && !force && (!f->live || now_ms() - rung->media_time < rung->media->target_ms / 2) )
+	if( rung->media && !force && (!f->live || (!rung->media->progressive && now_ms() - rung->media_time < rung->media->target_ms / 2)) )
 		return 0;
 	if( f->has_source ) {
 		HLS_MEDIA *media = f->source.load( f->source.opaque, (int)(rung->variant - f->master->variants), force || !rung->media );
@@ -549,6 +557,21 @@ static int live_start_index( const HLS_MEDIA *media, int64_t start_ms )
 				return i;
 		}
 	}
+	if( media->progressive ) {
+		// the segment that starts nearest to the latency the manifest asks for (playing cannot start in
+		// the middle of a segment)
+		int best = 0;
+		int64_t best_gap = INT64_MAX;
+		for( i = 0; i < media->nb_segments; i++ ) {
+			int64_t lag = media->live_edge_ms - media->segments[i].time_ms;
+			int64_t gap = llabs( lag - media->latency_ms );
+			if( lag >= 0 && gap < best_gap ) {
+				best_gap = gap;
+				best = i;
+			}
+		}
+		return best;
+	}
 	return media->nb_segments > LIVE_EDGE_SEGMENTS ? media->nb_segments - LIVE_EDGE_SEGMENTS : 0;
 }
 
@@ -568,6 +591,13 @@ static int find_segment( HLS_FETCH *f, int r, int64_t *start_ms )
 			f->positioned = 1;
 		}
 		for( i = 0; i < media->nb_segments && media->segments[i].seq < f->next_seq; i++ ) ;
+		if( media->progressive && f->ll_lag_check && i < media->nb_segments &&
+				media->live_edge_ms - media->segments[i].time_ms > media->latency_ms + LL_MAX_LAG_SEGMENTS * (int64_t)media->target_ms ) {
+			logf_( AV_LOG_WARNING, "HLS fetch: %lld ms behind the live edge, skipping ahead\n",
+				(long long)(media->live_edge_ms - media->segments[i].time_ms) );
+			f->next_seq = media->segments[live_start_index( media, -1 )].seq;
+			for( i = 0; i < media->nb_segments && media->segments[i].seq < f->next_seq; i++ ) ;
+		}
 		if( i < media->nb_segments && i == 0 && media->segments[0].seq > f->next_seq )
 			logf_( AV_LOG_WARNING, "HLS fetch: fell behind the live playlist, skipping %lld segments\n",
 				(long long)(media->segments[0].seq - f->next_seq) );
@@ -913,6 +943,147 @@ static int download_segment( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int ab
 	return DOWNLOADED;
 }
 
+// Downloads a segment that is still being made. What arrives is queued at once, piece by piece, so
+// that the demuxer gets the frames as they are produced. Like download_segment() it returns
+// DOWNLOADED, ABANDONED (the rest of the segment is not worth waiting for) or an error. rate gets
+// the speed of the link: only reads that filled the buffer tell it, the others waited for the producer.
+static int download_progressive( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int64_t start_ms, int generation,
+		int abandons, int *lower, double *rate, int *behind )
+{
+	AVIOContext *pb;
+	uint8_t *init = NULL;
+	size_t init_size = 0, total = 0;
+	int64_t size_hint, t_first = 0, behind_since = 0;
+	int i;
+	size_t behind_bytes = 0;
+	double bps = 0;
+	const HLS_MEDIA *media = f->rungs[r].media;
+	int ret;
+
+	*rate = 0;
+	*behind = 0;
+	ret = load_init( f, r, seg, &init, &init_size );
+	if( ret >= 0 ) {
+		for( i = 0;; i++ ) {
+			ret = open_file( f, seg->file.url, seg->file.offset, seg->file.length, &pb );
+			// not there yet: the clock of the device and the one of the server differ a little
+			if( ret != AVERROR_HTTP_NOT_FOUND || i >= EARLY_RETRIES || interrupt_download( f ) )
+				break;
+			av_usleep( EARLY_RETRY_MS * 1000 );
+		}
+	}
+	if( ret < 0 ) {
+		av_free( init );
+		return ret;
+	}
+	size_hint = f->rungs[r].bandwidth / 8 * seg->duration_ms / 1000;
+	for( ;; ) {
+		Entry *e = av_mallocz( sizeof(*e) );
+		int n;
+		int64_t t0 = now_ms(), dt;
+
+		if( e )
+			e->data = av_malloc( CHUNK );
+		if( !e || !e->data ) {
+			entry_free( e );
+			ret = AVERROR(ENOMEM);
+			break;
+		}
+		n = avio_read_partial( pb, e->data, CHUNK );
+		dt = now_ms() - t0;
+		if( n <= 0 ) {
+			entry_free( e );
+			ret = n == 0 ? AVERROR_EOF : n;
+			break;
+		}
+		e->size = n;
+		e->rung = r;
+		e->seq = seg->seq;
+		e->part = -1;
+		e->start_ms = start_ms;
+		if( !total ) {
+			e->init = init;
+			e->init_size = init_size;
+			init = NULL;
+			e->duration_ms = seg->duration_ms;
+		}
+		total += n;
+		(void)dt;
+		// The producer makes the segment in real time. When less has arrived than it made by now the
+		// link is the limit, and what came since then tells how fast it is.
+		if( !t_first )
+			t_first = now_ms();
+		{
+			int64_t now = now_ms();
+			double made = (double)size_hint * ((now - t_first + media->first_chunk_ms) / (double)seg->duration_ms);
+			if( made > size_hint )
+				made = (double)size_hint;
+			if( made - (double)total > LL_BEHIND_FRACTION * (double)size_hint ) {
+				if( !behind_since ) {
+					behind_since = now;
+					behind_bytes = total;
+				} else if( now - behind_since >= ABANDON_MIN_MS && total - behind_bytes >= ABANDON_MIN_BYTES_LL ) {
+					bps = (total - behind_bytes) * 8000.0 / (now - behind_since);
+					*behind = 1;
+				}
+			} else
+				behind_since = 0;
+		}
+		pthread_mutex_lock( &f->mutex );
+		if( f->generation != generation || f->stop ) {
+			pthread_mutex_unlock( &f->mutex );
+			entry_free( e );
+			ret = AVERROR_EXIT;
+			break;
+		}
+		if( f->tail )
+			f->tail->next = e;
+		else
+			f->head = e;
+		f->tail = e;
+		f->queued_ms += e->duration_ms;
+		f->queued_bytes += e->size;
+		pthread_cond_broadcast( &f->cond );
+		pthread_mutex_unlock( &f->mutex );
+		// is the rest going to arrive in time?
+		if( abandons < MAX_ABANDONS && may_switch( f ) && bps > 0 ) {
+			double remaining_ms = size_hint > (int64_t)total ? (size_hint - (int64_t)total) * 8000.0 / bps : 0;
+			int low = -1, i, held = f->params.buffered_ms ? f->params.buffered_ms( f->params.opaque ) : 0;
+			double budget;
+
+			pthread_mutex_lock( &f->mutex );
+			held += (int)f->queued_ms;
+			for( i = 0; i < r; i++ ) {
+				if( !f->rungs[i].unusable && f->rungs[i].bandwidth <= bps * BANDWIDTH_FRACTION )
+					low = i;
+			}
+			if( low < 0 )
+				low = usable_below( f, r );
+			pthread_mutex_unlock( &f->mutex );
+			budget = held * 0.8;
+			if( budget < seg->duration_ms * STARTUP_SEGMENT_FRACTION )
+				budget = seg->duration_ms * STARTUP_SEGMENT_FRACTION;
+			if( low >= 0 && bps < f->rungs[r].bandwidth && remaining_ms > budget ) {
+				logf_( AV_LOG_INFO, "HLS fetch: giving up segment %lld after %zu bytes (%.0f bit/s, %.0f ms left, %d ms buffered)\n",
+					(long long)seg->seq, total, bps, remaining_ms, held );
+				ewma_add( &f->fast, bps, seg->duration_ms / 1000.0 );
+				ewma_add( &f->slow, bps, seg->duration_ms / 1000.0 );
+				*lower = low;
+				ret = ABANDONED;
+				break;
+			}
+		}
+	}
+	avio_closep( &pb );
+	av_free( init );
+	if( ret == ABANDONED )
+		return ABANDONED;
+	*rate = bps;
+	if( ret == AVERROR_EOF || (ret < 0 && ret != AVERROR_EXIT && total > 0) )
+		return total ? DOWNLOADED : AVERROR(EIO);     // what was lost of a segment that broke off is lost
+	return ret < 0 ? ret : AVERROR(EIO);
+}
+
 static int queue_full( const HLS_FETCH *f )
 {
 	int ahead = f->params.ahead_ms ? f->params.ahead_ms : DEFAULT_AHEAD_MS;
@@ -945,7 +1116,7 @@ static void *download_thread( void *arg )
 		double rate = 0;
 		const HLS_SEGMENT *seg;
 		HLS_SEGMENT copy;
-		int is_part = 0, unit_part = 0;
+		int is_part = 0, unit_part = 0, prog = 0, behind = 0;
 		int64_t unit_seq = 0;
 
 		if( f->eos || f->error || queue_full( f ) ) {
@@ -1005,7 +1176,8 @@ static void *download_thread( void *arg )
 				if( f->ll )
 					ret = load_media_block( f, r, f->next_seq, f->next_part );
 				else {
-					av_usleep( 200000 );
+					// a stream whose segments are available while they are made is asked often
+					av_usleep( f->rungs[r].media->progressive ? 20000 : 200000 );
 					ret = load_media( f, r, 1 );
 				}
 				pthread_mutex_lock( &f->mutex );
@@ -1023,7 +1195,11 @@ static void *download_thread( void *arg )
 			if( !f->ll )
 				copy = f->rungs[r].media->segments[idx];
 			seg = &copy;
-			ret = download_segment( f, r, seg, abandons, &e, &lower, &rate );
+			prog = f->live && f->rungs[r].media->progressive;
+			if( prog )
+				ret = download_progressive( f, r, seg, start_ms, generation, abandons, &lower, &rate, &behind );
+			else
+				ret = download_segment( f, r, seg, abandons, &e, &lower, &rate );
 		}
 		pthread_mutex_lock( &f->mutex );
 		if( f->generation != generation || f->stop ) {
@@ -1032,6 +1208,8 @@ static void *download_thread( void *arg )
 			continue;
 		}
 		if( ret == ABANDONED ) {
+			if( prog )
+				f->next_seq = copy.seq + 1;      // what is left of the segment is lost
 			if( f->ll && unit_part > 0 ) {
 				// the rest of the segment is not worth waiting for, the lower quality starts with the next one
 				f->next_seq = unit_seq + 1;
@@ -1047,9 +1225,32 @@ static void *download_thread( void *arg )
 		abandons = 0;
 		if( rate > 0 ) {
 			// a part is over so quickly that its own time would hardly count: it weighs as much as it plays
-			double secs = f->ll ? e->duration_ms / 1000.0 : e->size * 8.0 / rate;
+			double secs = f->ll || prog ? copy.duration_ms / 1000.0 : e->size * 8.0 / rate;
 			ewma_add( &f->fast, rate, secs );
 			ewma_add( &f->slow, rate, secs );
+		}
+		if( prog ) {
+			// its pieces are queued already. A link that kept up says little about how much more it could
+			// carry: after a while the next quality is tried, and not again soon when that fails.
+			if( behind ) {
+				f->clean_segments = 0;
+				f->probe_block_until = now_ms() + f->probe_backoff_ms;
+				if( f->probe_backoff_ms < 8 * PROBE_BACKOFF_MS )
+					f->probe_backoff_ms *= 2;
+			} else {
+				f->clean_segments++;
+				if( f->clean_segments >= 4 * PROBE_AFTER_SEGMENTS )
+					f->probe_backoff_ms = PROBE_BACKOFF_MS;
+				if( f->clean_segments >= PROBE_AFTER_SEGMENTS && r + 1 < f->nb_rungs && now_ms() >= f->probe_block_until &&
+						!f->rungs[r + 1].unusable ) {
+					double claim = f->rungs[r + 1].bandwidth / BANDWIDTH_FRACTION * 1.05;
+					ewma_add( &f->fast, claim, copy.duration_ms / 1000.0 );
+					ewma_add( &f->slow, claim, copy.duration_ms / 1000.0 );
+				}
+			}
+			f->next_seq = copy.seq + 1;
+			f->ll_lag_check = 1;
+			continue;
 		}
 		if( f->has_source && f->source.filter ) {
 			// a manifest format whose segments need work before a demuxer takes them
@@ -1434,7 +1635,8 @@ static int read_one( HLS_FETCH *f, AVPacket *packet )
 		if( ret >= 0 ) {
 			AVFormatContext *ctx = f->ctx;
 			int index = packet->stream_index, target = index < f->nb_map ? f->map[index] : -1;
-			if( target < 0 ) {
+			if( target < 0 || ((packet->flags & AV_PKT_FLAG_CORRUPT) && ctx->pb && ctx->pb->eof_reached) ) {
+				// (a frame that the end of a segment given up on cut short is no use)
 				av_packet_unref( packet );
 				continue;
 			}
@@ -1715,6 +1917,7 @@ static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_no
 	f->first_ms = media->segments[0].time_ms;
 	f->next_ms = f->first_ms;
 	f->up_buffer_ms = UP_BUFFER_MS;
+	f->probe_backoff_ms = PROBE_BACKOFF_MS;
 	if( f->live && media->part_target_ms > 0 && !f->has_source ) {
 		// low latency HLS: parts are downloaded as they appear
 		int64_t seq;
@@ -1732,6 +1935,12 @@ static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_no
 		f->up_buffer_ms = ll_hold_ms( media ) > LL_MIN_UP_BUFFER_MS ? ll_hold_ms( media ) : LL_MIN_UP_BUFFER_MS;
 		if( f->up_buffer_ms > UP_BUFFER_MS )
 			f->up_buffer_ms = UP_BUFFER_MS;
+	} else if( f->live && media->progressive ) {
+		int k = live_start_index( media, f->source.start_ms );
+		f->next_seq = media->segments[k].seq;
+		f->positioned = 1;
+		f->first_ms = media->segments[k].time_ms;
+		f->up_buffer_ms = media->latency_ms < LL_MIN_UP_BUFFER_MS ? media->latency_ms : LL_MIN_UP_BUFFER_MS;
 	} else if( f->live ) {
 		// the position is fixed now so that another track can start at the same place
 		int k = live_start_index( media, f->source.start_ms );

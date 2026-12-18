@@ -30,7 +30,7 @@
 #include <libavutil/mem.h>
 
 #include "hls_fetch.h"
-#include "mini_xml.h"
+#include "xml_tree.h"
 #include "stream_manifest.h"
 
 #define MAX_MANIFEST_BYTES  (4 * 1024 * 1024)
@@ -93,7 +93,6 @@ static void put( Buf *b, const void *p, size_t n )
 static void put8( Buf *b, unsigned v ) { uint8_t c = v; put( b, &c, 1 ); }
 static void put16( Buf *b, unsigned v ) { put8( b, v >> 8 ); put8( b, v ); }
 static void put32( Buf *b, uint32_t v ) { put16( b, v >> 16 ); put16( b, v & 0xffff ); }
-static void put64( Buf *b, uint64_t v ) { put32( b, v >> 32 ); put32( b, (uint32_t)v ); }
 static void zeros( Buf *b, size_t n ) { while( n-- ) put8( b, 0 ); }
 
 // Starts a box, returns where its size goes

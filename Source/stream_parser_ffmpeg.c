@@ -1431,9 +1431,10 @@ DBGP serprintf("FFMPEG: opening url [%s]\r\n", s->src.url);
 	ff_p->hls = _open_hls_fetch( s, flags );
 	int open_failed = ff_p->hls ? hls_stream_open_input( ff_p->hls, &ff_p->fmt, &ff_p->fmt_opts ) < 0 :
 			ffmpeg_open_input(ff_p, s->src.url, &ff_p->fmt_opts) != 0;
-	if( open_failed && ff_p->hls && !stream_abort( s ) && !s->parser_interrupt ) {
-		// whatever the fetcher could not open, FFmpeg's own HLS demuxer may
-serprintf("FFMPEG: segment fetcher could not open [%s], using FFmpeg's HLS demuxer\r\n", s->src.url);
+	if( open_failed && ff_p->hls && stream_manifest_kind( s->src.url ) != 2 && !stream_abort( s ) && !s->parser_interrupt ) {
+		// whatever the fetcher could not open, FFmpeg's own HLS or DASH demuxer may. Smooth Streaming has no
+		// demuxer in FFmpeg: there the open simply fails
+serprintf("FFMPEG: segment fetcher could not open [%s], using FFmpeg's demuxer\r\n", s->src.url);
 		if( ff_p->fmt ) hls_stream_close_input( ff_p->hls, &ff_p->fmt );
 		hls_stream_close( &ff_p->hls );
 		av_dict_free( &ff_p->fmt_opts );

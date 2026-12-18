@@ -65,7 +65,7 @@ ISM = '''<?xml version="1.0"?>
 
 C_TEST = r'''
 #include "stream_manifest.h"
-#include "mini_xml.h"
+#include "xml_tree.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,13 +154,15 @@ class StreamManifestTest(unittest.TestCase):
         cls.exe = Path(cls.tmp.name) / 'm'
         src.write_text(C_TEST)
         env = dict(os.environ, PKG_CONFIG_PATH=f'{FFMPEG_PREFIX}/lib/pkgconfig')
+        xmllibs = subprocess.run(['pkg-config', '--libs', 'libxml-2.0'], capture_output=True, text=True, check=True).stdout.split()
+        xmlflags = subprocess.run(['pkg-config', '--cflags', 'libxml-2.0'], capture_output=True, text=True, check=True).stdout.split()
         libs = subprocess.run(['pkg-config', '--cflags', '--libs', '--static', 'libavformat', 'libavcodec', 'libavutil'],
                               env=env, capture_output=True, text=True, check=True).stdout.split()
         s = ROOT / 'Source'
-        subprocess.run(['gcc', '-fsanitize=address,undefined', '-I', str(ROOT / 'Include'), str(src),
-                        str(s / 'mini_xml.c'), str(s / 'stream_manifest.c'), str(s / 'dash.c'), str(s / 'smooth.c'),
+        subprocess.run(['gcc', '-fsanitize=address,undefined', *xmlflags, '-I', str(ROOT / 'Include'), str(src),
+                        str(s / 'xml_tree.c'), str(s / 'stream_manifest.c'), str(s / 'dash.c'), str(s / 'smooth.c'),
                         str(s / 'hls_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
-                        '-o', str(cls.exe), *libs, '-lpthread', '-lm'], check=True)
+                        '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS,
                          '/v.ism/Manifest': ISM}
         cls.server = HTTPServer(('127.0.0.1', 0), Handler)

@@ -31,9 +31,18 @@ typedef struct {
 	size_t   size;
 } HLS_FILE;
 
+// A part of a segment (low latency HLS): the segment is the parts one after the other
+typedef struct {
+	HLS_FILE file;
+	int      duration_ms;
+	int      independent;       // starts with a key frame
+} HLS_PART;
+
 typedef struct {
 	HLS_FILE file;
 	int64_t  seq;               // media sequence number
+	int      first_part;        // its parts are HLS_MEDIA.parts[first_part .. first_part + nb_parts - 1]
+	int      nb_parts;
 	int      duration_ms;
 	int64_t  time_ms;           // start on the timeline of the stream
 	int      map;               // index in HLS_MEDIA.maps, -1 when none
@@ -51,6 +60,18 @@ typedef struct {
 	int          encrypted;     // EXT-X-KEY with a method other than NONE
 	int          discontinuities;
 	int64_t      total_ms;
+
+	// low latency: the parts of the segments listed and of the one that is still being made
+	int          nb_parts;
+	HLS_PART    *parts;
+	int          open_first_part;  // parts of the segment after the last one listed (media sequence open_seq)
+	int          open_nb_parts;
+	int64_t      open_seq;
+	HLS_FILE     preload;          // PRELOAD-HINT of type PART, file.url NULL when none
+	int          can_block_reload; // CAN-BLOCK-RELOAD=YES
+	int          part_target_ms;   // PART-TARGET, 0 when the playlist has no parts
+	int          part_hold_back_ms;// PART-HOLD-BACK, 0 when absent
+	int          skipped;          // a delta update (EXT-X-SKIP), not supported: the playlist is refused
 } HLS_MEDIA;
 
 typedef struct {

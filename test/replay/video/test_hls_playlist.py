@@ -50,6 +50,11 @@ int main(void){
  HLS_MEDIA*d=hls_parse_media(media,"http://h/p/m.m3u8");
  if(!d||d->nb_segments!=3||d->first_seq!=10||d->target_ms!=4000||!d->ended||d->total_ms!=9500||d->segments[0].file.offset!=800||d->segments[1].file.offset!=1800||d->segments[1].file.length!=500||d->segments[2].discontinuity!=1||d->segments[2].file.offset!=-1||d->segments[1].seq!=11||d->nb_maps!=1||d->maps[0].length!=800||d->segments[0].map!=0||d->discontinuities!=1){puts("FAIL media");fails++;}
  hls_media_free(d);
+ const char *ll="#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5,CAN-SKIP-UNTIL=24\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-MEDIA-SEQUENCE:20\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-PART:DURATION=0.5,URI=\"a0.m4s\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"a1.m4s\"\n#EXTINF:1,\ns20.m4s\n#EXT-X-PART:DURATION=0.5,URI=\"f.mp4\",BYTERANGE=\"100@0\",INDEPENDENT=YES\n#EXT-X-PART:DURATION=0.5,URI=\"f.mp4\",BYTERANGE=\"60\"\n#EXTINF:1,\ns21.m4s\n#EXT-X-PART:DURATION=0.5,URI=\"b0.m4s\",INDEPENDENT=YES\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"b1.m4s\"\n";
+ HLS_MEDIA*q=hls_parse_media(ll,"http://h/p/m.m3u8");
+ if(!q||q->nb_segments!=2||q->nb_parts!=5||!q->can_block_reload||q->part_hold_back_ms!=1500||q->part_target_ms!=500||q->segments[0].first_part!=0||q->segments[0].nb_parts!=2||q->segments[1].first_part!=2||q->segments[1].nb_parts!=2||!q->parts[0].independent||q->parts[1].independent||q->parts[3].file.offset!=100||q->parts[3].file.length!=60||q->open_seq!=22||q->open_first_part!=4||q->open_nb_parts!=1||!q->preload.url||strcmp(q->preload.url,"http://h/p/b1.m4s")||q->ended){puts("FAIL ll");fails++;}
+ hls_media_free(q);
+ if(hls_parse_media("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:1,\ns.m4s\n","http://h/m.m3u8")){puts("FAIL skip");fails++;}
  if(hls_playlist_kind(master)!=0||hls_playlist_kind(media)!=1||hls_playlist_kind("junk")!=-1){puts("FAIL kind");fails++;}
  return fails;}
 '''

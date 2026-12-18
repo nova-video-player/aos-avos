@@ -368,11 +368,78 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 	int64_t next_offset = -1;
 	int64_t seq = 0;
 	int bad = 0;
+	int parts_capacity = 0;
+	int segment_first_part = 0;
+	int64_t part_next_offset = -1;
 
 	if( !m )
 		return NULL;
 	while( (line = next_line( &l )) ) {
-		if( starts_with( line, "#EXT-X-TARGETDURATION:" ) ) {
+		if( starts_with( line, "#EXT-X-SERVER-CONTROL:" ) ) {
+			char *v = attribute( line + 22, "CAN-BLOCK-RELOAD" );
+			char *hold = attribute( line + 22, "PART-HOLD-BACK" );
+			m->can_block_reload = v && !strcmp( v, "YES" );
+			m->part_hold_back_ms = hold ? (int)(atof( hold ) * 1000 + 0.5) : 0;
+			free( v );
+			free( hold );
+		} else if( starts_with( line, "#EXT-X-PART-INF:" ) ) {
+			char *v = attribute( line + 16, "PART-TARGET" );
+			m->part_target_ms = v ? (int)(atof( v ) * 1000 + 0.5) : 0;
+			free( v );
+		} else if( starts_with( line, "#EXT-X-SKIP:" ) ) {
+			m->skipped = 1;
+			bad = 1;
+		} else if( starts_with( line, "#EXT-X-PART:" ) ) {
+			char *uri = attribute( line + 12, "URI" );
+			char *dur = attribute( line + 12, "DURATION" );
+			char *ind = attribute( line + 12, "INDEPENDENT" );
+			char *byterange = attribute( line + 12, "BYTERANGE" );
+			HLS_PART *part;
+
+			if( !uri || !dur )
+				bad = 1;
+			else if( m->nb_parts == parts_capacity ) {
+				parts_capacity = parts_capacity ? parts_capacity * 2 : 32;
+				part = realloc( m->parts, parts_capacity * sizeof(*part) );
+				if( part )
+					m->parts = part;
+				else
+					bad = 1;
+			}
+			if( !bad ) {
+				part = &m->parts[m->nb_parts];
+				memset( part, 0, sizeof(*part) );
+				part->file.url = hls_resolve_url( base, uri );
+				part->file.offset = part->file.length = -1;
+				part->duration_ms = (int)(atof( dur ) * 1000 + 0.5);
+				part->independent = ind && !strcmp( ind, "YES" );
+				if( byterange && file_from_range( &part->file, byterange, &part_next_offset ) < 0 )
+					bad = 1;
+				m->nb_parts++;
+			}
+			free( uri );
+			free( dur );
+			free( ind );
+			free( byterange );
+		} else if( starts_with( line, "#EXT-X-PRELOAD-HINT:" ) ) {
+			char *type = attribute( line + 20, "TYPE" );
+			char *uri = attribute( line + 20, "URI" );
+			char *start = attribute( line + 20, "BYTERANGE-START" );
+			char *length = attribute( line + 20, "BYTERANGE-LENGTH" );
+
+			if( type && uri && !strcmp( type, "PART" ) ) {
+				free( m->preload.url );
+				m->preload.url = hls_resolve_url( base, uri );
+				m->preload.offset = start ? strtoll( start, NULL, 10 ) : -1;
+				m->preload.length = length ? strtoll( length, NULL, 10 ) : -1;
+				if( m->preload.offset >= 0 && m->preload.length < 0 )
+					m->preload.length = 0;      // to the end of the file
+			}
+			free( type );
+			free( uri );
+			free( start );
+			free( length );
+		} else if( starts_with( line, "#EXT-X-TARGETDURATION:" ) ) {
 			m->target_ms = (int)(atof( line + 22 ) * 1000);
 		} else if( starts_with( line, "#EXT-X-MEDIA-SEQUENCE:" ) ) {
 			seq = strtoll( line + 22, NULL, 10 );
@@ -433,6 +500,9 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 			s->file.offset = has_range ? range.offset : -1;
 			s->file.length = has_range ? range.length : -1;
 			s->seq = seq++;
+			s->first_part = segment_first_part;
+			s->nb_parts = m->nb_parts - segment_first_part;
+			segment_first_part = m->nb_parts;
 			s->file.data = NULL;
 			s->file.size = 0;
 			s->duration_ms = duration_ms;
@@ -446,6 +516,9 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 		}
 		free( line );
 	}
+	m->open_seq = seq;
+	m->open_first_part = segment_first_part;
+	m->open_nb_parts = m->nb_parts - segment_first_part;
 	if( bad || !m->nb_segments ) {
 		hls_media_free( m );
 		return NULL;
@@ -471,6 +544,10 @@ void hls_media_free( HLS_MEDIA *m )
 		free( m->maps[i].url );
 		free( m->maps[i].data );
 	}
+	for( i = 0; i < m->nb_parts; i++ )
+		free( m->parts[i].file.url );
+	free( m->preload.url );
+	free( m->parts );
 	free( m->segments );
 	free( m->maps );
 	free( m );

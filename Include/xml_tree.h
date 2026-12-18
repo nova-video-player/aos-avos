@@ -15,13 +15,12 @@
  */
 
 
-#ifndef MINI_XML_H
-#define MINI_XML_H
+#ifndef XML_TREE_H
+#define XML_TREE_H
 
-//	A small XML reader for the manifests of adaptive streams (MPD, Smooth Streaming). It builds the
-//	element tree of a document in memory. Namespace prefixes are dropped from names, entities are
-//	decoded, comments, processing instructions, doctypes and CDATA markers are skipped (CDATA is
-//	kept as text).
+//	The element tree of an XML document, built from libxml2 for the manifests of adaptive streams (MPD,
+//	Smooth Streaming). Names carry no namespace prefix, entities are decoded, CDATA is kept as text.
+//	No network access and no external subset are used while parsing.
 
 typedef struct XmlAttr {
 	char *name, *value;

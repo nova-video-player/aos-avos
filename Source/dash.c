@@ -31,7 +31,7 @@
 #include <libavutil/mem.h>
 
 #include "hls_fetch.h"
-#include "mini_xml.h"
+#include "xml_tree.h"
 #include "stream_manifest.h"
 
 #define MAX_MPD_BYTES       (4 * 1024 * 1024)

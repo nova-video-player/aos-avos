@@ -866,6 +866,16 @@ typedef struct STREAM {
 	int		subtitle_ratio_n;		// allow to scale sub timestamps with a given ratio
 	int		subtitle_ratio_d;
 	void		*subtitle_priv;		// private data for subtitles
+	// The subtitle tracks the manifest of an adaptive stream lists. The parser sets this while it
+	// opens and clears it before it closes; stream_sub_ext.c writes the tracks as subtitle files
+	// next to the video (once, on the discovery worker), so they take the pipeline of external files.
+	int		manifest_sub_count;
+	int64_t		manifest_sub_start_ms;	// where the media starts on the timeline of the stream
+	const char	*(*manifest_sub_language)( void *ctx, int index );
+	int		(*manifest_sub_write)( void *ctx, int index, int64_t media_start_ms, const char *path );
+	void		*manifest_sub_ctx;
+	char		*manifest_sub_dir;	// where they are written, NULL until then
+	int		manifest_sub_written;
 	// Set to 1 by _seek_init() (stream_video.c) whenever the active subtitle track is an
 	// external, bulk-fed-once text track (SRT/VTT/ASS -- see _is_ext_text() in
 	// stream_subtitle.c). sub_engine_flush() clears whatever cues/events the engine already

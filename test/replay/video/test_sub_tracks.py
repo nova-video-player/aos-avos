@@ -62,56 +62,47 @@ uint8_t *hls_http_get( const AVDictionary *http, int (*interrupt)( void * ), voi
 static int fails;
 #define CHECK(c) do{ if(!(c)){ printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } }while(0)
 
-static SUB_TRACK *open_track( const char *url, const char *lang )
+static char *written( const char *url, int64_t start_ms, int *rc )
 {
-	SUB_SOURCE s = { (char *)url, (char *)lang, "Title" };
-	return sub_track_open( &s, NULL, NULL, NULL );
-}
+	SUB_SOURCE s = { (char *)url, "en", "Title" };
+	static char path[] = "/tmp/sub_tracks_test.vtt";
+	char *buffer = calloc( 1, 4096 );
+	FILE *f;
 
-static int all_cues( SUB_TRACK *t, SUB_CUE *out, int max )
-{
-	int n = 0, done = 0;
-	int64_t start = INT64_MIN + 1;
-	SUB_CUE c;
-	while( n < max && sub_track_next( t, start, done, &c ) ) {
-		out[n++] = c;
-		if( c.start_ms == start ) done++; else { start = c.start_ms; done = 1; }
-	}
-	return n;
+	*rc = sub_source_write( &s, NULL, NULL, NULL, start_ms, path );
+	f = fopen( path, "rb" );
+	if( f ) { fread( buffer, 1, 4095, f ); fclose( f ); remove( path ); }
+	return buffer;
 }
 
 int main(void)
 {
-	SUB_CUE c[8];
-	SUB_TRACK *t = open_track( "http://h/a.vtt", "en" );
-	int n, tries;
+	int rc;
+	char *t = written( "http://h/a.vtt", 0, &rc );
 
-	CHECK( t );
-	n = all_cues( t, c, 8 );
-	CHECK( n == 2 );
-	CHECK( c[0].start_ms == 1500 && c[0].dur_ms == 1500 && !c[0].absolute );
-	CHECK( !strcmp( c[0].text, "One\nline two" ) );
-	CHECK( c[1].start_ms == 3600000 && !strcmp( c[1].text, "Late" ) );
-	CHECK( !strcmp( sub_track_language( t ), "en" ) && !strcmp( sub_track_title( t ), "Title" ) );
-	sub_track_close( &t );
+	CHECK( rc == 0 );
+	// cues in the file keep their text and times; NOTE blocks, backwards cues and settings are gone
+	CHECK( strstr( t, "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nOne\nline two\n\n01:00:00.000 --> 01:00:01.000\nLate\n\n" ) );
+	CHECK( !strstr( t, "hidden" ) && !strstr( t, "Backwards" ) && !strstr( t, "align" ) );
+	free( t );
 
-	// segments are read in the background; the cue shown in both segments comes once, on the stream timeline
-	t = open_track( "http://h/p.m3u8", NULL );
-	CHECK( t );
-	for( tries = 0; tries < 200; tries++ ) {
-		n = all_cues( t, c, 8 );
-		if( n >= 3 ) break;
-		usleep( 10000 );
-	}
-	CHECK( n == 3 );
-	CHECK( c[0].absolute && c[0].start_ms == 11000 && !strcmp( c[0].text, "A" ) );
-	CHECK( c[1].start_ms == 13500 && !strcmp( c[1].text, "Span" ) );
-	CHECK( c[2].start_ms == 15000 && !strcmp( c[2].text, "B" ) );
-	sub_track_close( &t );
+	// the segments of an on demand playlist: one file, the cue in both segments once, times from the start
+	// of the media (MPEGTS 900000 is 10 s on the timeline of the stream, which starts at 10 s)
+	t = written( "http://h/p.m3u8", 10000, &rc );
+	CHECK( rc == 0 );
+	CHECK( strstr( t, "00:00:01.000 --> 00:00:02.000\nA\n\n00:00:03.500 --> 00:00:04.500\nSpan\n\n00:00:05.000 --> 00:00:06.000\nB\n\n" ) );
+	free( t );
+	// the stream starts at 0: the same cues are 10 s later
+	t = written( "http://h/p.m3u8", 0, &rc );
+	CHECK( strstr( t, "00:00:11.000 --> 00:00:12.000\nA\n" ) );
+	free( t );
 
-	CHECK( !open_track( "http://h/live.m3u8", NULL ) );
-	CHECK( !open_track( "http://h/bad.vtt", NULL ) );
-	CHECK( !open_track( "http://h/missing.vtt", NULL ) );
+	free( written( "http://h/live.m3u8", 0, &rc ) );
+	CHECK( rc != 0 );
+	free( written( "http://h/bad.vtt", 0, &rc ) );
+	CHECK( rc != 0 );
+	free( written( "http://h/missing.vtt", 0, &rc ) );
+	CHECK( rc != 0 );
 	return fails;
 }
 '''

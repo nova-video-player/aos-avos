@@ -34,6 +34,12 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 int hls_stream_probed( const HLS_STREAM *s );
 void hls_stream_close_input( HLS_STREAM *s, AVFormatContext **fmt );
 
+// The subtitle tracks the manifest lists (on demand streams only), and one of them written as a WebVTT
+// file with times from the start of the media (see sub_source_write()). The tracks are valid until the
+// stream is closed.
+int         hls_stream_subtitles( const HLS_STREAM *s, const char **languages, int max );
+int         hls_stream_write_subtitle( HLS_STREAM *s, int index, int64_t media_start_ms, const char *path );
+
 int     hls_stream_read( HLS_STREAM *s, AVPacket *packet );
 int     hls_stream_seek( HLS_STREAM *s, int64_t ts_us );
 int64_t hls_stream_duration_ms( const HLS_STREAM *s );

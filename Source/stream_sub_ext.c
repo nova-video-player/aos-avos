@@ -30,6 +30,9 @@
 
 #include <ctype.h>		// for isspace
 #include <unistd.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <stdlib.h>
 #include <string.h>
 #include <limits.h>
 
@@ -1002,8 +1005,145 @@ static int scale_time( STREAM *s, int time )
 	return time;
 }
 
+// The subtitle tracks the manifest of an adaptive stream lists are written as files named like the video
+// (name.lang.vtt) in a directory of their own beside the subtitle directory the app gave, and that
+// directory is searched like the other ones: from there on they are external subtitle files in every
+// respect (detection, language, track menu, selection, delay, ratio, parsing, feeding). Runs on the
+// discovery worker once per stream, as the download can take a while.
+static char *_manifest_sub_base( STREAM *s )
+{
+	char *dir;
+	struct stat st;
+	char *slash;
+
+	if( !s->sub_url[1] )
+		return NULL;
+	dir = astrdup( s->sub_url[1] );
+	if( !dir )
+		return NULL;
+	if( stat( dir, &st ) || !S_ISDIR( st.st_mode ) ) {
+		slash = strrchr( dir, '/' );
+		if( !slash ) {
+			afree( dir );
+			return NULL;
+		}
+		*slash = '\0';
+	}
+	// no trailing slash
+	while( strlen( dir ) > 1 && dir[strlen( dir ) - 1] == '/' )
+		dir[strlen( dir ) - 1] = '\0';
+	return dir;
+}
+
+static void _materialize_manifest_subtitles( STREAM *s )
+{
+	char *base, *dir, *name, *dot, *tmpl;
+	int i, written = 0;
+
+	if( s->manifest_sub_written || !s->manifest_sub_count || !s->manifest_sub_write )
+		return;
+	s->manifest_sub_written = 1;
+	name = astrdup( s->src.name[0] == '\0' ? cut_path( s->src.url ) : s->src.name );
+	base = _manifest_sub_base( s );
+	if( !name || !base ) {
+		afree( name );
+		afree( base );
+		return;
+	}
+	dot = strrchr( name, '.' );
+	if( dot )
+		*dot = '\0';	// like subtitle_get_files(): the files only have to start with the name
+	tmpl = amalloc( strlen( base ) + 32 );
+	if( !tmpl ) {
+		afree( name );
+		afree( base );
+		return;
+	}
+	sprintf( tmpl, "%s/.manifest-subs-XXXXXX", base );
+	dir = mkdtemp( tmpl ) ? tmpl : NULL;
+	afree( base );
+	if( !dir ) {
+		afree( tmpl );
+		afree( name );
+		return;
+	}
+	s->manifest_sub_dir = dir;
+	for( i = 0; i < s->manifest_sub_count && i < 16; i++ ) {
+		const char *lang = s->manifest_sub_language ? s->manifest_sub_language( s->manifest_sub_ctx, i ) : NULL;
+		char code[4] = { 0 };
+		char *path;
+		int n = 0, dup = 0, j;
+
+		// the language the way file names carry it: first part of the tag, at most 3 letters
+		while( lang && isalpha( (unsigned char)lang[n] ) && n < 3 )
+			code[n] = tolower( (unsigned char)lang[n] ), n++;
+		if( lang && isalpha( (unsigned char)lang[n] ) )
+			code[0] = '\0';	// not a code of two or three letters
+		for( j = 0; j < i; j++ ) {
+			const char *other = s->manifest_sub_language ? s->manifest_sub_language( s->manifest_sub_ctx, j ) : NULL;
+			if( other && code[0] && !strncasecmp( other, code, strlen( code ) ) && !isalpha( (unsigned char)other[strlen( code )] ) )
+				dup = 1;
+		}
+		path = amalloc( strlen( dir ) + strlen( name ) + 24 );
+		if( !path )
+			break;
+		if( code[0] && !dup )
+			sprintf( path, "%s/%s.%s.vtt", dir, name, code );
+		else
+			sprintf( path, "%s/%s.%d.vtt", dir, name, i + 1 );
+		if( s->manifest_sub_write( s->manifest_sub_ctx, i, s->manifest_sub_start_ms, path ) == 0 )
+			written++;
+		afree( path );
+	}
+	afree( name );
+	if( !written )
+		stream_sub_ext_manifest_cleanup( s );
+}
+
+// The places to look for subtitle files: the ones the app gave, then the manifest's own.
+static const char **_search_roots( STREAM *s, const char **buffer )
+{
+	int n = 0, i;
+
+	for( i = 0; i < SUB_TRACK_MAX + 2 && s->sub_url[i]; i++ )
+		buffer[n++] = s->sub_url[i];
+	if( s->manifest_sub_dir )
+		buffer[n++] = s->manifest_sub_dir;
+	buffer[n] = NULL;
+	return buffer;
+}
+
+// Removes what _materialize_manifest_subtitles() wrote.
+void stream_sub_ext_manifest_cleanup( STREAM *s )
+{
+	DIR *dp;
+
+	if( !s || !s->manifest_sub_dir )
+		return;
+	dp = dir_open( s->manifest_sub_dir );
+	if( dp ) {
+		DIRENT *ep;
+		while( (ep = dir_read( dp )) ) {
+			char *path;
+			if( ep->d_name[0] == '.' )
+				continue;
+			path = amalloc( strlen( s->manifest_sub_dir ) + strlen( ep->d_name ) + 2 );
+			if( !path )
+				continue;
+			sprintf( path, "%s/%s", s->manifest_sub_dir, ep->d_name );
+			file_remove( path );
+			afree( path );
+		}
+		dir_close( dp );
+	}
+	rmdir( s->manifest_sub_dir );
+	afree( s->manifest_sub_dir );
+	s->manifest_sub_dir = NULL;
+}
+
 static subtitle_files *get_subtitle_files( STREAM *s )
 {
+	_materialize_manifest_subtitles( s );
 	const char *name =  s->src.name[0] == '\0' ? cut_path( s->src.url ) : s->src.name;
 
 	if (!name)
@@ -1014,7 +1154,8 @@ static subtitle_files *get_subtitle_files( STREAM *s )
 		s->sub_url[0] = NULL;
 	}
 	s->sub_url[0] = astrdup( s->src.url );
-	return subtitle_check_files( (const char**)s->sub_url, name );
+	const char *roots[SUB_TRACK_MAX + 4];
+	return subtitle_check_files( _search_roots( s, roots ), name );
 }
 
 // Same file-discovery step as get_subtitle_files(), but folds in whatever
@@ -1023,6 +1164,7 @@ static subtitle_files *get_subtitle_files( STREAM *s )
 // see subtitle_check_files_incremental()'s contract.
 static subtitle_files *get_subtitle_files_incremental( STREAM *s, subtitle_files *prev )
 {
+	_materialize_manifest_subtitles( s );
 	const char *name =  s->src.name[0] == '\0' ? cut_path( s->src.url ) : s->src.name;
 
 	if (!name) {
@@ -1034,7 +1176,8 @@ static subtitle_files *get_subtitle_files_incremental( STREAM *s, subtitle_files
 		s->sub_url[0] = NULL;
 	}
 	s->sub_url[0] = astrdup( s->src.url );
-	return subtitle_check_files_incremental( (const char**)s->sub_url, name, prev );
+	const char *roots[SUB_TRACK_MAX + 4];
+	return subtitle_check_files_incremental( _search_roots( s, roots ), name, prev );
 }
 
 

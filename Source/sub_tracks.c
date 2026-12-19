@@ -31,12 +31,20 @@
 #define MAX_CUES         200000
 #define WORKERS          4
 
+typedef struct {
+	int64_t start_ms;
+	int     dur_ms;
+	int     absolute;  // start_ms is on the timeline of the stream, else from its start
+	char   *text;
+} SUB_CUE;
+
+typedef struct SUB_TRACK SUB_TRACK;
+
 struct SUB_TRACK {
-	char           *language, *title;
 	const AVDictionary *http;
 	int           (*interrupt)( void * );
 	void           *opaque;
-	volatile int    stop;
+	volatile int    stop;     // never set here: the owner's interrupt callback ends a download
 
 	pthread_mutex_t mutex;
 	SUB_CUE        *cues;
@@ -44,8 +52,6 @@ struct SUB_TRACK {
 
 	char          **segments;     // addresses, read by the workers
 	int             nb_segments, next_segment;
-	pthread_t       thread[WORKERS];
-	int             nb_threads;
 };
 
 static int track_interrupt( void *o )
@@ -296,44 +302,64 @@ static void *worker( void *arg )
 	return NULL;
 }
 
-SUB_TRACK *sub_track_open( const SUB_SOURCE *source, const AVDictionary *http, int (*interrupt)( void * ), void *opaque )
+static void track_free( SUB_TRACK *t )
+{
+	int i;
+
+	for( i = 0; i < t->nb_segments; i++ )
+		free( t->segments[i] );
+	free( t->segments );
+	for( i = 0; i < t->nb; i++ )
+		free( t->cues[i].text );
+	free( t->cues );
+	pthread_mutex_destroy( &t->mutex );
+	free( t );
+}
+
+static void put_time( FILE *f, int64_t ms )
+{
+	if( ms < 0 )
+		ms = 0;
+	fprintf( f, "%02d:%02d:%02d.%03d", (int)(ms / 3600000), (int)(ms / 60000 % 60), (int)(ms / 1000 % 60), (int)(ms % 1000) );
+}
+
+int sub_source_write( const SUB_SOURCE *source, const AVDictionary *http, int (*interrupt)( void * ), void *opaque,
+		int64_t media_start_ms, const char *path )
 {
 	SUB_TRACK *t = calloc( 1, sizeof(*t) );
 	char *text, *final_url = NULL;
-	int ok = 0;
+	int i, ok = 0;
+	FILE *f;
 
 	if( !t )
-		return NULL;
+		return -1;
 	t->http = http;
 	t->interrupt = interrupt;
 	t->opaque = opaque;
 	pthread_mutex_init( &t->mutex, NULL );
-	t->language = source->language ? strdup( source->language ) : NULL;
-	t->title = source->title ? strdup( source->title ) : NULL;
 	text = get_text( t, source->url, &final_url );
 	if( !text )
 		goto done;
 	if( !strncmp( text, "#EXTM3U", 7 ) ) {
-		// the segments of an on demand playlist
+		// the segments of an on demand playlist, read by a few threads
 		const char *p = text;
-		int n = 0, ended = 0;
+		int n = 0;
 
 		if( !strstr( text, "#EXT-X-ENDLIST" ) )
 			goto done_text;
-		ended = 1;
-		(void)ended;
 		while( *p ) {
 			const char *e = strchr( p, '\n' );
 			size_t l = e ? (size_t)(e - p) : strlen( p );
-			char *line, *url;
 
 			if( l && p[l - 1] == '\r' )
 				l--;
 			if( l && *p != '#' && n < MAX_SEGMENTS ) {
-				char **s = realloc( t->segments, (n + 1) * sizeof(*s) );
-				if( !s )
+				char **seg = realloc( t->segments, (n + 1) * sizeof(*seg) );
+				char *line, *url;
+
+				if( !seg )
 					break;
-				t->segments = s;
+				t->segments = seg;
 				line = strndup( p, l );
 				url = line ? hls_resolve_url( final_url ? final_url : source->url, line ) : NULL;
 				free( line );
@@ -346,14 +372,17 @@ SUB_TRACK *sub_track_open( const SUB_SOURCE *source, const AVDictionary *http, i
 			p = e + 1;
 		}
 		t->nb_segments = n;
-		ok = n > 0;
-		if( ok ) {
-			int i;
+		if( n > 0 ) {
+			pthread_t thread[WORKERS];
+			int started = 0;
+
 			for( i = 0; i < WORKERS && i < n; i++ ) {
-				if( pthread_create( &t->thread[t->nb_threads], NULL, worker, t ) == 0 )
-					t->nb_threads++;
+				if( pthread_create( &thread[started], NULL, worker, t ) == 0 )
+					started++;
 			}
-			ok = t->nb_threads > 0;
+			for( i = 0; i < started; i++ )
+				pthread_join( thread[i], NULL );
+			ok = started > 0 && t->nb > 0;
 		}
 	} else {
 		ok = vtt_parse( t, text, 0 ) > 0;
@@ -362,77 +391,30 @@ done_text:
 	av_free( text );
 done:
 	free( final_url );
-	if( !ok )
-		sub_track_close( &t );
-	return t;
-}
-
-const char *sub_track_language( const SUB_TRACK *t )
-{
-	return t->language;
-}
-
-const char *sub_track_title( const SUB_TRACK *t )
-{
-	return t->title;
-}
-
-int sub_track_next( SUB_TRACK *t, int64_t start_ms, int done, SUB_CUE *cue )
-{
-	int lo = 0, hi, found = 0;
-
-	pthread_mutex_lock( &t->mutex );
-	hi = t->nb;
-	// the first cue starting at start_ms or later
-	while( lo < hi ) {
-		int mid = (lo + hi) / 2;
-		if( t->cues[mid].start_ms < start_ms )
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	lo += done;
-	if( lo < t->nb ) {
-		// the cues that started at start_ms before the ones given
-		*cue = t->cues[lo];
-		found = 1;
-	}
-	pthread_mutex_unlock( &t->mutex );
-	return found;
-}
-
-void sub_track_close( SUB_TRACK **pt )
-{
-	SUB_TRACK *t = *pt;
-	int i;
-
-	if( !t )
-		return;
-	*pt = NULL;
-	t->stop = 1;
-	for( i = 0; i < t->nb_threads; i++ )
-		pthread_join( t->thread[i], NULL );
-	for( i = 0; i < t->nb_segments; i++ )
-		free( t->segments[i] );
-	free( t->segments );
-	for( i = 0; i < t->nb; i++ )
-		free( t->cues[i].text );
-	free( t->cues );
-	free( t->language );
-	free( t->title );
-	pthread_mutex_destroy( &t->mutex );
-	free( t );
-}
-
-int sub_vtt_cue_count( const char *text )
-{
-	SUB_TRACK *t = calloc( 1, sizeof(*t) );
-	int n;
-
-	if( !t )
+	if( !ok || track_interrupt( t ) ) {
+		track_free( t );
 		return -1;
-	pthread_mutex_init( &t->mutex, NULL );
-	n = vtt_parse( t, text, 0 );
-	sub_track_close( &t );
-	return n;
+	}
+	f = fopen( path, "wb" );
+	if( !f ) {
+		track_free( t );
+		return -1;
+	}
+	// times from the start of the media, like those of a subtitle file next to a video
+	fprintf( f, "WEBVTT\n\n" );
+	for( i = 0; i < t->nb; i++ ) {
+		const SUB_CUE *c = &t->cues[i];
+		int64_t start = c->absolute ? c->start_ms - media_start_ms : c->start_ms;
+
+		if( start + c->dur_ms <= 0 )
+			continue;
+		put_time( f, start );
+		fputs( " --> ", f );
+		put_time( f, start + c->dur_ms );
+		fprintf( f, "\n%s\n\n", c->text );
+	}
+	ok = !ferror( f );
+	ok = fclose( f ) == 0 && ok;
+	track_free( t );
+	return ok ? 0 : -1;
 }

@@ -1349,6 +1349,9 @@ static HLS_STREAM *_open_hls_fetch( STREAM *s, int flags )
 	return hls;
 }
 
+static const char *_manifest_sub_language( void *ctx, int index );
+static int _manifest_sub_write( void *ctx, int index, int64_t media_start_ms, const char *path );
+
 static int _open( STREAM *s, int buffer_size, int flags )
 {
 DBGS serprintf("FFMPEG: open: %s, buffer_size: %d\r\n", s->src.url, buffer_size);
@@ -1499,6 +1502,19 @@ DBGP serprintf("info\r\n");
 
 	memcpy( &s->av, &ff_p->av, sizeof( AV_PROPERTIES ) );
 
+	if( ff_p->hls ) {
+		// the subtitle tracks of the manifest go through the pipeline of external subtitle files
+		const char *languages[16];
+		int n = hls_stream_subtitles( ff_p->hls, languages, 16 );
+		if( n > 0 ) {
+			s->manifest_sub_count = n > 16 ? 16 : n;
+			s->manifest_sub_start_ms = ff_p->fmt->start_time != AV_NOPTS_VALUE ? ff_p->fmt->start_time / 1000 : 0;
+			s->manifest_sub_language = _manifest_sub_language;
+			s->manifest_sub_write = _manifest_sub_write;
+			s->manifest_sub_ctx = ff_p->hls;
+		}
+	}
+
 	s->duration = ff_p->duration;
 	s->size     = ff_p->size;
 	
@@ -1548,6 +1564,18 @@ ErrorExit:
 	return 1;
 }
 
+static const char *_manifest_sub_language( void *ctx, int index )
+{
+	const char *languages[16];
+	int n = hls_stream_subtitles( (HLS_STREAM *)ctx, languages, 16 );
+	return index >= 0 && index < n && index < 16 ? languages[index] : NULL;
+}
+
+static int _manifest_sub_write( void *ctx, int index, int64_t media_start_ms, const char *path )
+{
+	return hls_stream_write_subtitle( (HLS_STREAM *)ctx, index, media_start_ms, path );
+}
+
 // ************************************************************
 //
 //	_close
@@ -1561,6 +1589,10 @@ serprintf("FFMPEG: not open!\r\n" );
 		return 1;
 	} 
 	s->parser_open = 0;
+	s->manifest_sub_write = NULL;
+	s->manifest_sub_language = NULL;
+	s->manifest_sub_ctx = NULL;
+	s->manifest_sub_count = 0;
 	if( ff_p ) {
 		if( ff_p->fmt ) {
 			// Close the video file

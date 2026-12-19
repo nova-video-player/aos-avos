@@ -26,6 +26,7 @@
 #include "browse.h"
 #include "power_hdd.h"
 #include "stream_sync.h"
+#include "stream_subtitle.h"
 #include "sub_engine.h"   // sub_engine_force_wake()
 
 #include "athread.h"
@@ -436,6 +437,7 @@ DBGS serprintf("codec_thread joined\r\n");
 	}
 	
 	_free_chapters( s );
+	stream_sub_ext_manifest_cleanup( s );
 	_free_subtitle_urls( s );
 	
 	stream_free_chunk_cache( &s->cc );

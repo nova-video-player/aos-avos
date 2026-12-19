@@ -2042,8 +2042,6 @@ HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, cons
 		return fail( f, why_not, "error" );
 	if( f->master->separate_audio )
 		return fail( f, why_not, "separate audio playlists" );
-	if( f->master->subtitle_renditions )
-		return fail( f, why_not, "subtitle playlists" );
 	return fetch_start( f, params->max_height, why_not );
 }
 

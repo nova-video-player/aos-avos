@@ -92,11 +92,24 @@ typedef struct {
 	char    *subtitles;         // SUBTITLES group id, may be NULL
 } HLS_VARIANT;
 
+// An alternative audio or subtitle track (EXT-X-MEDIA) that has a playlist of its own
+typedef struct {
+	char    *group;             // GROUP-ID
+	char    *name;
+	char    *language;          // may be NULL
+	char    *url;               // absolute
+	int      is_default;
+} HLS_RENDITION;
+
 typedef struct {
 	int          nb_variants;
 	HLS_VARIANT *variants;
 	int          separate_audio;     // an audio rendition has its own playlist
 	int          subtitle_renditions;
+	int            nb_audio;
+	HLS_RENDITION *audio;            // in the order of the playlist
+	int            nb_subtitles;
+	HLS_RENDITION *subtitles;
 } HLS_MASTER;
 
 // Returns 0 when the text is a master playlist, 1 when it is a media playlist, <0 on error.

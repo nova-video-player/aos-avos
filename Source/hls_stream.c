@@ -82,6 +82,22 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 				*why_not = "not an adaptive stream";
 			return NULL;
 		}
+		io.http = params->http;
+		io.interrupt = params->interrupt;
+		io.opaque = params->opaque;
+		io.audio_track = params->audio_track;
+		s->manifest = hls_manifest_open( url, &io, why_not );
+		if( s->manifest ) {
+			kind = 3;
+			goto manifest;
+		}
+		if( params->fixed_bandwidth > 0 || params->audio_track > 0 ) {
+			// a quality the user chose on a playlist the fetcher plays only when it is on the whole: FFmpeg's demuxer
+			av_free( s );
+			if( why_not )
+				*why_not = "a quality is chosen";
+			return NULL;
+		}
 		s->v = hls_fetch_open( url, params, why_not );
 		if( !s->v ) {
 			av_free( s );
@@ -92,11 +108,13 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 	io.http = params->http;
 	io.interrupt = params->interrupt;
 	io.opaque = params->opaque;
+	io.audio_track = params->audio_track;
 	s->manifest = kind == 1 ? dash_open( url, &io, why_not ) : smooth_open( url, &io, why_not );
 	if( !s->manifest ) {
 		av_free( s );
 		return NULL;
 	}
+manifest:
 	{
 		STREAM_MANIFEST *m = s->manifest;
 		int primary = m->tracks[MANIFEST_VIDEO] ? MANIFEST_VIDEO : MANIFEST_AUDIO;
@@ -224,6 +242,10 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 				goto fail;
 			// packets of this stream carry the index it has in actx
 			s->actx->streams[i]->discard = AVDISCARD_DEFAULT;
+			if( s->manifest && s->manifest->audio_language )
+				av_dict_set( &all->streams[s->audio_index]->metadata, "language", s->manifest->audio_language, 0 );
+			if( s->manifest && s->manifest->audio_title )
+				av_dict_set( &all->streams[s->audio_index]->metadata, "title", s->manifest->audio_title, 0 );
 			break;
 		}
 	}

@@ -45,6 +45,17 @@ MPD_TIMELINE = '''<?xml version="1.0"?>
  </AdaptationSet>
 </Period></MPD>'''
 
+MPD_LANGS = MPD_TIMELINE.replace('</Period>', ''' <AdaptationSet contentType="audio" lang="es"><Label>Castellano</Label>
+  <Representation id="a2" bandwidth="64000" codecs="mp4a.40.2" mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="96000" initialization="ia2.mp4" media="a2-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+ <AdaptationSet contentType="audio" lang="en"><Representation id="a3" bandwidth="32000" codecs="mp4a.40.2" mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="96000" initialization="ia3.mp4" media="a3-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+</Period>''')
+
 MPD_ENCRYPTED = MPD_TIMELINE.replace('<Representation id="hi"', '<ContentProtection schemeIdUri="urn:x"/><Representation id="hi"', 1) \
     .replace('<AdaptationSet contentType="video" segmentAlignment="true">', '<AdaptationSet contentType="video"><ContentProtection schemeIdUri="urn:x"/>', 1)
 
@@ -76,7 +87,7 @@ static int never( void *o ) { (void)o; return 0; }
 static void dump( STREAM_MANIFEST *m )
 {
 	int t, v, s;
-	printf("live %d\n", m->live);
+	printf("live %d audio_language %s title %s\n", m->live, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
 	for( t = 0; t < MANIFEST_TRACKS; t++ ) {
 		if( !m->tracks[t] ) { printf("track %d none\n", t); continue; }
 		for( v = 0; v < m->tracks[t]->nb_variants; v++ ) {
@@ -101,6 +112,7 @@ static void dump( STREAM_MANIFEST *m )
 int main( int argc, char **argv )
 {
 	STREAM_MANIFEST_IO io = { NULL, never, NULL };
+	if( getenv("AUDIO_TRACK") ) io.audio_track = atoi( getenv("AUDIO_TRACK") );
 	const char *why = NULL;
 	STREAM_MANIFEST *m;
 	XmlNode *n;
@@ -179,7 +191,7 @@ class StreamManifestTest(unittest.TestCase):
                         str(s / 'xml_tree.c'), str(s / 'stream_manifest.c'), str(s / 'dash.c'), str(s / 'smooth.c'),
                         str(s / 'hls_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
-        Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS,
+        Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS,
                          '/v.ism/Manifest': ISM,
                          '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
                          '/live.mpd': live_mpd('', ''),
@@ -193,11 +205,14 @@ class StreamManifestTest(unittest.TestCase):
         cls.server.shutdown()
         cls.tmp.cleanup()
 
-    def run_exe(self, kind=None, path=None):
+    def run_exe(self, kind=None, path=None, audio_track=None):
         args = [str(self.exe)]
         if kind:
             args += [kind, f'http://127.0.0.1:{self.port}{path}']
-        result = subprocess.run(args, capture_output=True, text=True)
+        env = dict(os.environ)
+        if audio_track:
+            env['AUDIO_TRACK'] = str(audio_track)
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
@@ -217,6 +232,17 @@ class StreamManifestTest(unittest.TestCase):
         # audio: 4 s segments of the template with a duration, for the 20 s of the presentation
         self.assertIn('track 1 variant 0 bw 96000', out)
         self.assertIn('segments 5 total 20000', out)
+
+    def test_dash_audio_languages(self):
+        # one track per language, in order of first appearance: en (best of the two English sets is the first), es
+        out = self.run_exe('dash', '/langs.mpd')
+        self.assertIn('audio_language en', out)
+        self.assertIn('track 1 variant 0 bw 96000', out)
+        out = self.run_exe('dash', '/langs.mpd', audio_track=2)
+        self.assertIn('audio_language es title Castellano', out)
+        self.assertIn('track 1 variant 0 bw 64000', out)
+        # an unknown track number falls back to the first
+        self.assertIn('audio_language en', self.run_exe('dash', '/langs.mpd', audio_track=9))
 
     def test_dash_not_played(self):
         self.assertIn('not played: encrypted', self.run_exe('dash', '/enc.mpd'))

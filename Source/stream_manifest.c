@@ -51,5 +51,7 @@ void stream_manifest_free( STREAM_MANIFEST *m )
 		m->destroy( m );
 	for( i = 0; i < MANIFEST_TRACKS; i++ )
 		hls_master_free( m->tracks[i] );
+	free( m->audio_language );
+	free( m->audio_title );
 	free( m );
 }

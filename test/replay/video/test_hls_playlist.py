@@ -58,6 +58,10 @@ int main(void){
  if(!q||q->skipped!=3||q->can_skip_until_ms!=24000||q->segments[0].seq!=13||q->first_seq!=13||q->open_seq!=14){puts("FAIL skip");fails++;}
  hls_media_free(q);
  if(hls_parse_media("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:1,\ns.m4s\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n","http://h/m.m3u8")){puts("FAIL skip late");fails++;}
+ const char *alt="#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"en.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"Espa\\u00f1ol\",LANGUAGE=\"es\",URI=\"es/a.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"Muxed\",LANGUAGE=\"fr\"\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",LANGUAGE=\"en\",URI=\"sub.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"g\",SUBTITLES=\"s\"\nv.m3u8\n";
+ m=hls_parse_master(alt,"http://h/x/master.m3u8");
+ if(!m||m->nb_audio!=2||strcmp(m->audio[0].name,"English")||strcmp(m->audio[0].language,"en")||!m->audio[0].is_default||strcmp(m->audio[0].group,"g")||strcmp(m->audio[1].url,"http://h/x/es/a.m3u8")||m->audio[1].is_default||m->nb_subtitles!=1||strcmp(m->subtitles[0].url,"http://h/x/sub.m3u8")){puts("FAIL renditions");fails++;}
+ hls_master_free(m);
  if(hls_playlist_kind(master)!=0||hls_playlist_kind(media)!=1||hls_playlist_kind("junk")!=-1){puts("FAIL kind");fails++;}
  return fails;}
 '''

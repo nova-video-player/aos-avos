@@ -288,10 +288,28 @@ HLS_MASTER *hls_parse_master( const char *text, const char *base )
 			char *type = attribute( attrs, "TYPE" );
 			char *uri = attribute( attrs, "URI" );
 			if( type && uri ) {
-				if( !strcasecmp( type, "AUDIO" ) )
-					m->separate_audio = 1;
-				else if( !strcasecmp( type, "SUBTITLES" ) )
-					m->subtitle_renditions = 1;
+				int is_audio = !strcasecmp( type, "AUDIO" );
+				if( is_audio || !strcasecmp( type, "SUBTITLES" ) ) {
+					HLS_RENDITION **list = is_audio ? &m->audio : &m->subtitles;
+					int *count = is_audio ? &m->nb_audio : &m->nb_subtitles;
+					HLS_RENDITION *grown = realloc( *list, (*count + 1) * sizeof(**list) );
+					char *def = attribute( attrs, "DEFAULT" );
+
+					if( is_audio )
+						m->separate_audio = 1;
+					else
+						m->subtitle_renditions = 1;
+					if( grown ) {
+						HLS_RENDITION *r = &grown[(*count)++];
+						*list = grown;
+						r->group = attribute( attrs, "GROUP-ID" );
+						r->name = attribute( attrs, "NAME" );
+						r->language = attribute( attrs, "LANGUAGE" );
+						r->url = hls_resolve_url( base, uri );
+						r->is_default = def && !strcasecmp( def, "YES" );
+					}
+					free( def );
+				}
 			}
 			free( type );
 			free( uri );
@@ -329,6 +347,15 @@ void hls_master_free( HLS_MASTER *m )
 		free( m->variants[i].subtitles );
 	}
 	free( m->variants );
+	for( i = 0; i < m->nb_audio + m->nb_subtitles; i++ ) {
+		HLS_RENDITION *r = i < m->nb_audio ? &m->audio[i] : &m->subtitles[i - m->nb_audio];
+		free( r->group );
+		free( r->name );
+		free( r->language );
+		free( r->url );
+	}
+	free( m->audio );
+	free( m->subtitles );
 	free( m );
 }
 

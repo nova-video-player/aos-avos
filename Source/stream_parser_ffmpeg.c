@@ -1311,6 +1311,7 @@ static HLS_STREAM *_open_hls_fetch( STREAM *s, int flags )
 	HLS_STREAM *hls;
 	int max_height;
 	int64_t bandwidth = player_option( &s->src, "extra_hls_bandwidth", 0 );
+	int audio_track = (int)player_option( &s->src, "extra_audio_track", 0 );
 	int manifest = stream_manifest_kind( s->src.url );
 	char *lower, *p;
 	int is_playlist;
@@ -1325,7 +1326,7 @@ static HLS_STREAM *_open_hls_fetch( STREAM *s, int flags )
 	is_playlist = strstr( lower, ".m3u8" ) != NULL;
 	afree( lower );
 	// HLS in a quality of the user's choice stays with FFmpeg's demuxer, the manifests have no other
-	if( !manifest && (!is_playlist || bandwidth > 0) )
+	if( !manifest && (!is_playlist || (bandwidth > 0 && audio_track <= 0)) )
 		return NULL;
 
 	ffmpeg_set_http_options( &http, &s->src );
@@ -1338,6 +1339,7 @@ static HLS_STREAM *_open_hls_fetch( STREAM *s, int flags )
 	params.opaque = s;
 	params.max_height = max_height > 0 ? max_height : 0;
 	params.fixed_bandwidth = bandwidth > 0 ? bandwidth : 0;
+	params.audio_track = audio_track > 0 ? audio_track : 0;
 	hls = hls_stream_open( s->src.url, &params, &why );
 	av_dict_free( &http );
 	if( hls )

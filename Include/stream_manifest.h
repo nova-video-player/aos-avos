@@ -32,6 +32,8 @@ typedef struct STREAM_MANIFEST STREAM_MANIFEST;
 struct STREAM_MANIFEST {
 	HLS_MASTER *tracks[MANIFEST_TRACKS];   // NULL when the stream has no such track
 	int         live;
+	char       *audio_language;   // of the audio track, may be NULL
+	char       *audio_title;
 	// The segments of a quality of a track, a new object. force: reload a live manifest
 	HLS_MEDIA *(*load)( STREAM_MANIFEST *m, int track, int variant, int force );
 	// Work needed on a downloaded segment, optional (see HLS_FETCH_SOURCE)
@@ -44,6 +46,7 @@ typedef struct {
 	const AVDictionary *http;
 	int               (*interrupt)( void *opaque );
 	void               *opaque;
+	int                 audio_track;     // the alternative audio the user chose, counted from 1 in the order of the manifest, 0 for the default
 } STREAM_MANIFEST_IO;
 
 // Which kind of manifest an address looks like: 1 DASH (.mpd), 2 Smooth Streaming (.ism/Manifest), 0 none
@@ -53,6 +56,12 @@ int stream_manifest_kind( const char *url );
 // constant string.
 STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not );
 STREAM_MANIFEST *smooth_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not );
+
+// An HLS master playlist whose audio is kept in playlists of its own (EXT-X-MEDIA with a URI) as tracks of
+// a manifest: the qualities of the master, and the audio of the track io->audio_track. NULL when
+// the playlist is not such a master, or when it is not played this way (live streams: the video and
+// the audio would have to be lined up).
+STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not );
 
 void stream_manifest_free( STREAM_MANIFEST *m );
 

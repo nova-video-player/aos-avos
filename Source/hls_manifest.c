@@ -1,0 +1,199 @@
+/*
+ * Copyright 2026 Courville Software
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+//	An HLS master playlist whose audio is kept in playlists of its own, played like the tracks of a
+//	DASH manifest: the qualities of the master as the video track, the audio of the chosen language
+//	as the audio track.
+
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "hls_fetch.h"
+#include "stream_manifest.h"
+
+#define MAX_PLAYLIST_BYTES  (4 * 1024 * 1024)
+
+typedef struct {
+	STREAM_MANIFEST_IO io;
+	char *url;                      // of the master
+} Hls;
+
+// The alternative audio of a master: the renditions that differ in name or language, in order
+static int audio_list( const HLS_MASTER *m, int *index, int max )
+{
+	int i, j, n = 0;
+
+	for( i = 0; i < m->nb_audio && n < max; i++ ) {
+		const HLS_RENDITION *a = &m->audio[i];
+		for( j = 0; j < n; j++ ) {
+			const HLS_RENDITION *b = &m->audio[index[j]];
+			if( !strcmp( a->name ? a->name : "", b->name ? b->name : "" ) &&
+					!strcmp( a->language ? a->language : "", b->language ? b->language : "" ) )
+				break;
+		}
+		if( j == n )
+			index[n++] = i;
+	}
+	return n;
+}
+
+static HLS_MEDIA *hls_load( STREAM_MANIFEST *sm, int track, int variant, int force )
+{
+	Hls *h = sm->priv;
+	const HLS_MASTER *master = sm->tracks[track];
+	char *final_url = NULL;
+	size_t size;
+	uint8_t *text;
+	HLS_MEDIA *media;
+
+	(void)force;
+	if( !master || variant < 0 || variant >= master->nb_variants )
+		return NULL;
+	text = hls_http_get( h->io.http, h->io.interrupt, h->io.opaque, master->variants[variant].url, -1, -1,
+		MAX_PLAYLIST_BYTES, &size, &final_url );
+	if( !text )
+		return NULL;
+	media = hls_parse_media( (char *)text, final_url ? final_url : master->variants[variant].url );
+	av_free( text );
+	free( final_url );
+	return media;
+}
+
+static void hls_destroy( STREAM_MANIFEST *sm )
+{
+	Hls *h = sm->priv;
+
+	if( h ) {
+		free( h->url );
+		free( h );
+	}
+}
+
+static HLS_VARIANT variant_copy( const HLS_VARIANT *v )
+{
+	HLS_VARIANT c = *v;
+
+	c.url = v->url ? strdup( v->url ) : NULL;
+	c.codecs = v->codecs ? strdup( v->codecs ) : NULL;
+	c.audio = v->audio ? strdup( v->audio ) : NULL;
+	c.subtitles = v->subtitles ? strdup( v->subtitles ) : NULL;
+	return c;
+}
+
+STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not )
+{
+	const char *why = "not a master playlist with separate audio";
+	STREAM_MANIFEST *sm = NULL;
+	HLS_MASTER *master = NULL, *video = NULL, *audio = NULL;
+	char *final_url = NULL;
+	uint8_t *text;
+	size_t size;
+	int list[64], n, chosen, i;
+	const HLS_RENDITION *r;
+	HLS_MEDIA *probe;
+	Hls *h;
+
+	text = hls_http_get( io->http, io->interrupt, io->opaque, url, -1, -1, MAX_PLAYLIST_BYTES, &size, &final_url );
+	if( !text )
+		goto fail;
+	if( hls_playlist_kind( (char *)text ) != 0 )
+		goto fail;
+	master = hls_parse_master( (char *)text, final_url ? final_url : url );
+	if( !master || !master->nb_audio || !master->nb_variants )
+		goto fail;
+	n = audio_list( master, list, 64 );
+	chosen = io->audio_track > 0 && io->audio_track <= n ? io->audio_track - 1 : -1;
+	if( chosen < 0 ) {
+		chosen = 0;
+		for( i = 0; i < n; i++ ) {
+			if( master->audio[list[i]].is_default ) {
+				chosen = i;
+				break;
+			}
+		}
+	}
+	r = &master->audio[list[chosen]];
+
+	// the qualities that go with the group of the audio
+	video = calloc( 1, sizeof(*video) );
+	audio = calloc( 1, sizeof(*audio) );
+	if( !video || !audio )
+		goto fail;
+	video->variants = calloc( master->nb_variants, sizeof(*video->variants) );
+	audio->variants = calloc( 1, sizeof(*audio->variants) );
+	if( !video->variants || !audio->variants )
+		goto fail;
+	for( i = 0; i < master->nb_variants; i++ ) {
+		const HLS_VARIANT *v = &master->variants[i];
+		if( !v->audio || !r->group || !strcmp( v->audio, r->group ) )
+			video->variants[video->nb_variants++] = variant_copy( v );
+	}
+	if( !video->nb_variants ) {
+		why = "no quality for the audio";
+		goto fail;
+	}
+	audio->variants[0].url = strdup( r->url );
+	audio->variants[0].bandwidth = 128000;
+	audio->nb_variants = 1;
+
+	sm = calloc( 1, sizeof(*sm) );
+	h = calloc( 1, sizeof(*h) );
+	if( !sm || !h ) {
+		free( h );
+		goto fail;
+	}
+	h->io = *io;
+	h->url = strdup( url );
+	sm->priv = h;
+	sm->load = hls_load;
+	sm->destroy = hls_destroy;
+	sm->tracks[MANIFEST_VIDEO] = video;
+	sm->tracks[MANIFEST_AUDIO] = audio;
+	video = audio = NULL;
+	sm->audio_language = r->language ? strdup( r->language ) : NULL;
+	sm->audio_title = r->name ? strdup( r->name ) : NULL;
+	// The video and the audio of a live stream would have to start together: the playlists are not
+	// numbered on one timeline, so those stay with FFmpeg's demuxer.
+	probe = hls_load( sm, MANIFEST_VIDEO, 0, 0 );
+	if( !probe ) {
+		why = "error";
+		stream_manifest_free( sm );
+		sm = NULL;
+		goto fail;
+	}
+	sm->live = !probe->ended;
+	hls_media_free( probe );
+	if( sm->live ) {
+		why = "live stream with separate audio";
+		stream_manifest_free( sm );
+		sm = NULL;
+		goto fail;
+	}
+	hls_master_free( master );
+	av_free( text );
+	free( final_url );
+	return sm;
+fail:
+	hls_master_free( master );
+	hls_master_free( video );
+	hls_master_free( audio );
+	av_free( text );
+	free( final_url );
+	if( why_not )
+		*why_not = why;
+	return sm;
+}

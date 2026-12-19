@@ -71,7 +71,8 @@ typedef struct {
 	int          can_block_reload; // CAN-BLOCK-RELOAD=YES
 	int          part_target_ms;   // PART-TARGET, 0 when the playlist has no parts
 	int          part_hold_back_ms;// PART-HOLD-BACK, 0 when absent
-	int          skipped;          // a delta update (EXT-X-SKIP), not supported: the playlist is refused
+	int          skipped;          // segments that a delta update (EXT-X-SKIP) leaves out: the first one listed is that far on
+	int          can_skip_until_ms;// CAN-SKIP-UNTIL, 0 when the server has no delta updates
 
 	// live streams of other manifests whose last segment may still be made: it is downloaded while it is
 	// produced (low latency DASH)

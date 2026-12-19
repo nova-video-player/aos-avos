@@ -378,6 +378,9 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 		if( starts_with( line, "#EXT-X-SERVER-CONTROL:" ) ) {
 			char *v = attribute( line + 22, "CAN-BLOCK-RELOAD" );
 			char *hold = attribute( line + 22, "PART-HOLD-BACK" );
+			char *skip = attribute( line + 22, "CAN-SKIP-UNTIL" );
+			m->can_skip_until_ms = skip ? (int)(atof( skip ) * 1000 + 0.5) : 0;
+			free( skip );
 			m->can_block_reload = v && !strcmp( v, "YES" );
 			m->part_hold_back_ms = hold ? (int)(atof( hold ) * 1000 + 0.5) : 0;
 			free( v );
@@ -387,8 +390,17 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 			m->part_target_ms = v ? (int)(atof( v ) * 1000 + 0.5) : 0;
 			free( v );
 		} else if( starts_with( line, "#EXT-X-SKIP:" ) ) {
-			m->skipped = 1;
-			bad = 1;
+			char *n = attribute( line + 12, "SKIPPED-SEGMENTS" );
+			long skipped = n ? atol( n ) : 0;
+
+			free( n );
+			if( skipped <= 0 || m->nb_segments )
+				bad = 1;
+			else {
+				m->skipped = (int)skipped;
+				seq += skipped;
+				m->first_seq = seq;
+			}
 		} else if( starts_with( line, "#EXT-X-PART:" ) ) {
 			char *uri = attribute( line + 12, "URI" );
 			char *dur = attribute( line + 12, "DURATION" );

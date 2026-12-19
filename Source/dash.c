@@ -38,6 +38,7 @@
 #define MAX_SEGMENTS        100000
 #define LIVE_WINDOW_MS      30000
 #define DEFAULT_UPDATE_MS   5000
+#define MAX_AUDIO_LANGS     32
 #define LL_SAFETY_MS        100     // a segment is not asked for before it is that long available
 #define LL_MIN_LATENCY_MS   1500
 
@@ -56,6 +57,9 @@ typedef struct {
 	int64_t            clock_offset_ms;   // what the server's clock is ahead of ours
 	int64_t            clock_synced;      // when, ms (monotonic), 0 never
 	int                progressive;       // low latency: the manifest is asked for again soon
+	int                audio_track;       // chosen by the user, counted from 1, 0 for the first
+	char              *audio_language;
+	char              *audio_title;
 	VariantRef        *refs[MANIFEST_TRACKS];
 	int                nb_refs[MANIFEST_TRACKS];
 	// the sidx of a representation does not change, keep it
@@ -846,6 +850,8 @@ static void dash_destroy( STREAM_MANIFEST *sm )
 	for( i = 0; i < MANIFEST_TRACKS; i++ )
 		free( d->refs[i] );
 	xml_free( d->root );
+	free( d->audio_language );
+	free( d->audio_title );
 	free( d->url );
 	pthread_mutex_destroy( &d->mutex );
 	free( d );
@@ -925,6 +931,9 @@ static int build_track( Dash *d, const XmlNode *period, int audio, int track, HL
 	HLS_MASTER *m;
 	int nreps;
 
+	int slot_set[MAX_AUDIO_LANGS], slot_score[MAX_AUDIO_LANGS], nb_slots = 0;
+	const char *slot_lang[MAX_AUDIO_LANGS];
+
 	for( i = 0; i < n; i++ ) {
 		as = xml_child_at( period, "AdaptationSet", i );
 		if( strcmp( aset_type( as ), audio ? "audio" : "video" ) )
@@ -933,10 +942,46 @@ static int build_track( Dash *d, const XmlNode *period, int audio, int track, HL
 			*why = "encrypted";
 			return -1;
 		}
-		if( score_set( as, audio ) > best_score ) {
-			best_score = score_set( as, audio );
+		if( audio ) {
+			// one track per language, the best of its adaptation sets
+			const char *lang = xml_attr( as, "lang" );
+			int score = score_set( as, 1 ), k;
+
+			if( score < 0 )
+				continue;
+			for( k = 0; k < nb_slots; k++ ) {
+				if( !strcmp( slot_lang[k], lang ? lang : "" ) )
+					break;
+			}
+			if( k == nb_slots ) {
+				if( nb_slots == MAX_AUDIO_LANGS )
+					continue;
+				slot_lang[k] = lang ? lang : "";
+				slot_score[k] = -1;
+				nb_slots++;
+			}
+			if( score > slot_score[k] ) {
+				slot_score[k] = score;
+				slot_set[k] = i;
+			}
+		} else if( score_set( as, 0 ) > best_score ) {
+			best_score = score_set( as, 0 );
 			best = i;
 		}
+	}
+	if( audio && nb_slots ) {
+		int pick = d->audio_track > 0 && d->audio_track <= nb_slots ? d->audio_track - 1 : 0;
+		const char *lang;
+		const XmlNode *label;
+
+		best = slot_set[pick];
+		as = xml_child_at( period, "AdaptationSet", best );
+		lang = xml_attr( as, "lang" );
+		label = xml_child( as, "Label" );
+		free( d->audio_language );
+		free( d->audio_title );
+		d->audio_language = lang ? strdup( lang ) : NULL;
+		d->audio_title = label && label->text ? strdup( label->text ) : NULL;
 	}
 	if( best < 0 ) {
 		*out = NULL;
@@ -1003,6 +1048,7 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 	sm->load = dash_load;
 	sm->destroy = dash_destroy;
 	d->io = *io;
+	d->audio_track = io->audio_track;
 	pthread_mutex_init( &d->mutex, NULL );
 	text = hls_http_get( io->http, io->interrupt, io->opaque, url, -1, -1, MAX_MPD_BYTES, &size, &final_url );
 	if( !text )
@@ -1044,6 +1090,8 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 			hls_media_free( probe );
 		}
 	}
+	sm->audio_language = d->audio_language ? strdup( d->audio_language ) : NULL;
+	sm->audio_title = d->audio_title ? strdup( d->audio_title ) : NULL;
 	return sm;
 fail:
 	if( why_not )

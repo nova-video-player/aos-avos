@@ -45,6 +45,7 @@ typedef struct {
 	const AVDictionary *http;          // options for every request, copied
 	int  (*interrupt)( void *opaque ); // not 0 to abort waits of the reader
 	int  (*buffered_ms)( void *opaque );  // media the consumer holds, for the quality decisions
+	int     audio_track;                  // the alternative audio the user chose, counted from 1 in the order of the manifest, 0 for the default
 	int64_t fixed_bandwidth;              // > 0: play the quality with this bandwidth (or the best below it) and never switch
 	int  (*can_switch)( void *opaque );   // 0 while the consumer cannot follow a change of quality, NULL: always
 	void  *opaque;

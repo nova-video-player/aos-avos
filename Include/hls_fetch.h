@@ -31,7 +31,7 @@
 //	    MP4 can switch like anything else.
 //
 //	Only playlists it fully understands are handled. hls_fetch_open() returns NULL for the others
-//	(a media playlist, encrypted, discontinuities, separate audio or subtitle playlists, ...)
+//	(a media playlist, encrypted, discontinuities, separate audio playlists (live), ...)
 //	and says why, the caller plays those with FFmpeg's demuxer.
 //
 //	Packets come out with the stream indexes and time bases of the format returned by

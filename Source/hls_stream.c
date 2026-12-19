@@ -25,6 +25,9 @@
 
 #include "hls_stream.h"
 #include "stream_manifest.h"
+#include "sub_tracks.h"
+
+#define MAX_SUB_TRACKS 16
 
 typedef struct {
 	STREAM_MANIFEST *m;
@@ -47,7 +50,30 @@ struct HLS_STREAM {
 	int              has_v, has_a, done_v, done_a;
 	int              need_floor;     // after a seek: audio before the first video packet is dropped
 	int64_t          floor_us;
+
+	// subtitle tracks of the manifest, given as streams after the others
+	SUB_TRACK       *subs[MAX_SUB_TRACKS];
+	int64_t          sub_start[MAX_SUB_TRACKS];   // cursor: where the last cue given began
+	int              sub_done[MAX_SUB_TRACKS];    // and how many cues of that start were given
+	int              nb_subs;
+	int              sub_index;                   // index in all of the first one
+	int64_t          sub_base_ms;                 // where the media starts, for times from the start
 };
+
+static void open_subs( HLS_STREAM *s, const SUB_SOURCE *sources, int nb )
+{
+	int i;
+
+	for( i = 0; i < nb && s->nb_subs < MAX_SUB_TRACKS; i++ ) {
+		SUB_TRACK *t = sub_track_open( &sources[i], s->params.http, s->params.interrupt, s->params.opaque );
+
+		if( t ) {
+			s->subs[s->nb_subs] = t;
+			s->sub_start[s->nb_subs] = INT64_MIN;
+			s->nb_subs++;
+		}
+	}
+}
 
 static HLS_MEDIA *track_load( void *opaque, int variant, int force )
 {
@@ -71,6 +97,8 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 	HLS_STREAM *s = av_mallocz( sizeof(*s) );
 	STREAM_MANIFEST_IO io;
 	int kind = stream_manifest_kind( url );
+	SUB_SOURCE *sources = NULL;
+	int nb_sources = 0;
 
 	if( !s )
 		return NULL;
@@ -86,6 +114,7 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 		io.interrupt = params->interrupt;
 		io.opaque = params->opaque;
 		io.audio_track = params->audio_track;
+		nb_sources = hls_subtitle_sources( url, &io, &sources );
 		s->manifest = hls_manifest_open( url, &io, why_not );
 		if( s->manifest ) {
 			kind = 3;
@@ -94,6 +123,7 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 		if( params->fixed_bandwidth > 0 || params->audio_track > 0 ) {
 			// a quality the user chose on a playlist the fetcher plays only when it is on the whole: FFmpeg's demuxer
 			av_free( s );
+			sub_sources_free( sources, nb_sources );
 			if( why_not )
 				*why_not = "a quality is chosen";
 			return NULL;
@@ -101,8 +131,12 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 		s->v = hls_fetch_open( url, params, why_not );
 		if( !s->v ) {
 			av_free( s );
+			sub_sources_free( sources, nb_sources );
 			return NULL;
 		}
+		if( !hls_fetch_is_live( s->v ) )
+			open_subs( s, sources, nb_sources );
+		sub_sources_free( sources, nb_sources );
 		return s;
 	}
 	io.http = params->http;
@@ -114,6 +148,8 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 		av_free( s );
 		return NULL;
 	}
+	if( kind == 1 && !s->manifest->live )
+		open_subs( s, s->manifest->subs, s->manifest->nb_subs );
 manifest:
 	{
 		STREAM_MANIFEST *m = s->manifest;
@@ -145,8 +181,12 @@ manifest:
 				goto fail;
 		}
 	}
+	if( kind == 3 && !hls_fetch_is_live( s->v ) )
+		open_subs( s, sources, nb_sources );
+	sub_sources_free( sources, nb_sources );
 	return s;
 fail:
+	sub_sources_free( sources, nb_sources );
 	hls_stream_close( &s );
 	return NULL;
 }
@@ -203,7 +243,7 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 	unsigned i;
 	int ret;
 
-	if( !s->a )
+	if( !s->a && !s->nb_subs )
 		return hls_fetch_open_input( s->v, fmt, options );
 	s->vctx = *fmt;
 	ret = hls_fetch_open_input( s->v, &s->vctx, options );
@@ -216,9 +256,13 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 	ret = avformat_find_stream_info( s->vctx, NULL );
 	if( ret < 0 )
 		return ret;
-	ret = open_second( s, s->vctx );
-	if( ret < 0 )
-		return ret;
+	if( s->a ) {
+		ret = open_second( s, s->vctx );
+		if( ret < 0 )
+			return ret;
+	} else {
+		s->done_a = 1;
+	}
 	// the parser gets one context with the streams of both. It has no demuxer of its own: what it
 	// reads comes from hls_stream_read().
 	all = avformat_alloc_context();
@@ -233,7 +277,7 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 			goto fail;
 	}
 	s->audio_index = -1;
-	for( i = 0; i < s->actx->nb_streams; i++ ) {
+	for( i = 0; s->a && i < s->actx->nb_streams; i++ ) {
 		if( s->actx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO ) {
 			s->audio_index = all->nb_streams;
 			s->audio_src = i;
@@ -249,15 +293,34 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 			break;
 		}
 	}
-	if( s->audio_index < 0 ) {
+	if( s->a && s->audio_index < 0 ) {
 		ret = AVERROR_STREAM_NOT_FOUND;
 		goto fail;
 	}
 	all->start_time = s->vctx->start_time;
-	if( s->actx->start_time != AV_NOPTS_VALUE && (all->start_time == AV_NOPTS_VALUE || s->actx->start_time < all->start_time) )
+	if( s->a && s->actx->start_time != AV_NOPTS_VALUE && (all->start_time == AV_NOPTS_VALUE || s->actx->start_time < all->start_time) )
 		all->start_time = s->actx->start_time;
 	all->duration = s->vctx->duration;
-	all->bit_rate = s->vctx->bit_rate + s->actx->bit_rate;
+	all->bit_rate = s->vctx->bit_rate + (s->a ? s->actx->bit_rate : 0);
+	// the subtitle tracks of the manifest: WebVTT cues, in milliseconds
+	s->sub_index = all->nb_streams;
+	for( i = 0; i < (unsigned)s->nb_subs; i++ ) {
+		AVStream *st = avformat_new_stream( all, NULL );
+		const char *language = sub_track_language( s->subs[i] ), *title = sub_track_title( s->subs[i] );
+
+		if( !st ) {
+			ret = AVERROR(ENOMEM);
+			goto fail;
+		}
+		st->codecpar->codec_type = AVMEDIA_TYPE_SUBTITLE;
+		st->codecpar->codec_id = AV_CODEC_ID_WEBVTT;
+		st->time_base = (AVRational){ 1, 1000 };
+		if( language )
+			av_dict_set( &st->metadata, "language", language, 0 );
+		if( title )
+			av_dict_set( &st->metadata, "title", title, 0 );
+	}
+	s->sub_base_ms = all->start_time != AV_NOPTS_VALUE ? all->start_time / 1000 : 0;
 	av_dict_copy( &all->metadata, s->vctx->metadata, 0 );
 	s->all = all;
 	s->probed = 1;
@@ -341,6 +404,48 @@ static int fill_audio( HLS_STREAM *s )
 	return 0;
 }
 
+// Where a cue of a track starts on the timeline of the packets, in milliseconds
+static int64_t cue_ms( const HLS_STREAM *s, const SUB_CUE *c )
+{
+	return c->absolute ? c->start_ms : c->start_ms + s->sub_base_ms;
+}
+
+// Gives the next cue that starts before the packet at before_us, as a packet. 0 when there is none.
+static int give_subtitle( HLS_STREAM *s, int64_t before_us, AVPacket *packet )
+{
+	int i, best = -1;
+	SUB_CUE cue, best_cue = { 0 };
+
+	for( i = 0; i < s->nb_subs; i++ ) {
+		int fresh = s->sub_start[i] == INT64_MIN;
+
+		if( !sub_track_next( s->subs[i], fresh ? INT64_MIN + 1 : s->sub_start[i], fresh ? 0 : s->sub_done[i], &cue ) )
+			continue;
+		if( best < 0 || cue_ms( s, &cue ) < cue_ms( s, &best_cue ) ) {
+			best = i;
+			best_cue = cue;
+		}
+	}
+	if( best < 0 )
+		return 0;
+	if( before_us != AV_NOPTS_VALUE && cue_ms( s, &best_cue ) * 1000 > before_us )
+		return 0;
+	if( av_new_packet( packet, strlen( best_cue.text ) ) < 0 )
+		return 0;
+	memcpy( packet->data, best_cue.text, packet->size );
+	packet->stream_index = s->sub_index + best;
+	packet->pts = packet->dts = cue_ms( s, &best_cue );
+	packet->duration = best_cue.dur_ms;
+	packet->flags |= AV_PKT_FLAG_KEY;
+	if( s->sub_start[best] == best_cue.start_ms )
+		s->sub_done[best]++;
+	else {
+		s->sub_start[best] = best_cue.start_ms;
+		s->sub_done[best] = 1;
+	}
+	return 1;
+}
+
 int hls_stream_read( HLS_STREAM *s, AVPacket *packet )
 {
 	int ret;
@@ -371,20 +476,60 @@ int hls_stream_read( HLS_STREAM *s, AVPacket *packet )
 		goto give_audio;
 	return AVERROR_EOF;
 give_video:
+	if( s->nb_subs && give_subtitle( s, packet_us( s->vctx, s->vp ), packet ) )
+		return 0;
 	av_packet_move_ref( packet, s->vp );
 	s->has_v = 0;
 	return 0;
 give_audio:
+	if( s->nb_subs && give_subtitle( s, packet_us( s->actx, s->ap ), packet ) )
+		return 0;
 	av_packet_move_ref( packet, s->ap );
 	packet->stream_index = s->audio_index;
 	s->has_a = 0;
 	return 0;
 }
 
+// Subtitles go on from the cue showing at ts_us
+static void seek_subtitles( HLS_STREAM *s, int64_t ts_us )
+{
+	int i;
+
+	for( i = 0; i < s->nb_subs; i++ ) {
+		// the first cue not over at ts_us: the cursor is just before it
+		int64_t start = INT64_MIN + 1;
+		int done = 0;
+		SUB_CUE cue;
+
+		s->sub_start[i] = INT64_MIN;
+		s->sub_done[i] = 0;
+		while( sub_track_next( s->subs[i], start, done, &cue ) ) {
+			if( (cue_ms( s, &cue ) + cue.dur_ms) * 1000 > ts_us )
+				break;
+			if( cue.start_ms == start ) {
+				done++;
+			} else {
+				start = cue.start_ms;
+				done = 1;
+			}
+			s->sub_start[i] = start;
+			s->sub_done[i] = done;
+		}
+	}
+}
+
 int hls_stream_seek( HLS_STREAM *s, int64_t ts_us )
 {
 	int ret = hls_fetch_seek( s->v, ts_us );
 
+	if( ret >= 0 && s->nb_subs )
+		seek_subtitles( s, ts_us );
+	if( ret >= 0 && s->probed && !s->a ) {
+		// one stream and the subtitles: only the next video packet to drop
+		if( s->has_v )
+			av_packet_unref( s->vp );
+		s->has_v = s->done_v = 0;
+	}
 	if( ret < 0 || !s->a )
 		return ret;
 	if( s->has_v )
@@ -426,6 +571,11 @@ void hls_stream_close( HLS_STREAM **ps )
 	hls_fetch_close( &s->a );
 	av_packet_free( &s->vp );
 	av_packet_free( &s->ap );
+	{
+		int i;
+		for( i = 0; i < s->nb_subs; i++ )
+			sub_track_close( &s->subs[i] );
+	}
 	stream_manifest_free( s->manifest );
 	av_free( s );
 }

@@ -99,6 +99,7 @@ typedef struct {
 	char    *language;          // may be NULL
 	char    *url;               // absolute
 	int      is_default;
+	int      forced;            // only the parts of the audio in another language
 } HLS_RENDITION;
 
 typedef struct {

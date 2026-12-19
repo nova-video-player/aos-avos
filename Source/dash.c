@@ -924,6 +924,66 @@ static int score_set( const XmlNode *as, int audio )
 	return family( codecs ) == 1 ? 3 : family( codecs ) == 2 ? 2 : -1;
 }
 
+// The text sets that are a single WebVTT file (a BaseURL, no segments): subtitles for the player
+static void dash_text_sources( Dash *d, const XmlNode *period, STREAM_MANIFEST *sm )
+{
+	int i, n = xml_count( period, "AdaptationSet" );
+
+	for( i = 0; i < n && sm->nb_subs < 16; i++ ) {
+		const XmlNode *as = xml_child_at( period, "AdaptationSet", i ), *rep, *bu, *label;
+		const char *mime, *lang, *path;
+		char *base, *query;
+		int len, level;
+		const XmlNode *levels[4];
+
+		rep = xml_child( as, "Representation" );
+		if( !rep )
+			continue;
+		mime = xml_attr( rep, "mimeType" ) ? xml_attr( rep, "mimeType" ) : xml_attr( as, "mimeType" );
+		if( strcmp( aset_type( as ), "text" ) && !(mime && !strncmp( mime, "text/", 5 )) )
+			continue;
+		if( xml_child( rep, "SegmentTemplate" ) || xml_child( as, "SegmentTemplate" ) || xml_child( rep, "SegmentList" ) ||
+				xml_child( rep, "SegmentBase" ) || !xml_child( rep, "BaseURL" ) )
+			continue;
+		levels[0] = d->root;
+		levels[1] = period;
+		levels[2] = as;
+		levels[3] = rep;
+		base = strdup( d->url );
+		for( level = 0; base && level < 4; level++ ) {
+			bu = xml_child( levels[level], "BaseURL" );
+			if( bu && bu->text ) {
+				char *r = hls_resolve_url( base, bu->text );
+				free( base );
+				base = r;
+			}
+		}
+		if( !base )
+			continue;
+		path = base;
+		query = strpbrk( base, "?#" );
+		len = query ? (int)(query - base) : (int)strlen( path );
+		if( len < 4 || strncasecmp( base + len - 4, ".vtt", 4 ) ) {
+			free( base );
+			continue;
+		}
+		{
+			SUB_SOURCE *grown = realloc( sm->subs, (sm->nb_subs + 1) * sizeof(*grown) );
+			if( !grown ) {
+				free( base );
+				break;
+			}
+			sm->subs = grown;
+			lang = xml_attr( as, "lang" );
+			label = xml_child( as, "Label" );
+			sm->subs[sm->nb_subs].url = base;
+			sm->subs[sm->nb_subs].language = lang ? strdup( lang ) : NULL;
+			sm->subs[sm->nb_subs].title = label && label->text ? strdup( label->text ) : NULL;
+			sm->nb_subs++;
+		}
+	}
+}
+
 static int build_track( Dash *d, const XmlNode *period, int audio, int track, HLS_MASTER **out, const char **why )
 {
 	int i, best = -1, best_score = -1, n = xml_count( period, "AdaptationSet" );
@@ -1090,6 +1150,7 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 			hls_media_free( probe );
 		}
 	}
+	dash_text_sources( d, period, sm );
 	sm->audio_language = d->audio_language ? strdup( d->audio_language ) : NULL;
 	sm->audio_title = d->audio_title ? strdup( d->audio_title ) : NULL;
 	return sm;

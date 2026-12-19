@@ -199,3 +199,47 @@ fail:
 		*why_not = why;
 	return sm;
 }
+
+int hls_subtitle_sources( const char *url, const STREAM_MANIFEST_IO *io, SUB_SOURCE **out )
+{
+	char *final_url = NULL;
+	uint8_t *text;
+	size_t size;
+	HLS_MASTER *master;
+	SUB_SOURCE *subs = NULL;
+	int i, n = 0;
+
+	*out = NULL;
+	text = hls_http_get( io->http, io->interrupt, io->opaque, url, -1, -1, MAX_PLAYLIST_BYTES, &size, &final_url );
+	if( !text )
+		return 0;
+	if( hls_playlist_kind( (char *)text ) != 0 ) {
+		av_free( text );
+		free( final_url );
+		return 0;
+	}
+	master = hls_parse_master( (char *)text, final_url ? final_url : url );
+	av_free( text );
+	free( final_url );
+	if( !master )
+		return 0;
+	if( master->nb_subtitles )
+		subs = calloc( master->nb_subtitles, sizeof(*subs) );
+	for( i = 0; subs && i < master->nb_subtitles; i++ ) {
+		const HLS_RENDITION *r = &master->subtitles[i];
+
+		if( r->forced || !r->url )
+			continue;
+		subs[n].url = strdup( r->url );
+		subs[n].language = r->language ? strdup( r->language ) : NULL;
+		subs[n].title = r->name ? strdup( r->name ) : NULL;
+		n++;
+	}
+	hls_master_free( master );
+	if( !n ) {
+		free( subs );
+		return 0;
+	}
+	*out = subs;
+	return n;
+}

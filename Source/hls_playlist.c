@@ -294,6 +294,7 @@ HLS_MASTER *hls_parse_master( const char *text, const char *base )
 					int *count = is_audio ? &m->nb_audio : &m->nb_subtitles;
 					HLS_RENDITION *grown = realloc( *list, (*count + 1) * sizeof(**list) );
 					char *def = attribute( attrs, "DEFAULT" );
+					char *forced = attribute( attrs, "FORCED" );
 
 					if( is_audio )
 						m->separate_audio = 1;
@@ -307,8 +308,10 @@ HLS_MASTER *hls_parse_master( const char *text, const char *base )
 						r->language = attribute( attrs, "LANGUAGE" );
 						r->url = hls_resolve_url( base, uri );
 						r->is_default = def && !strcasecmp( def, "YES" );
+						r->forced = forced && !strcasecmp( forced, "YES" );
 					}
 					free( def );
+					free( forced );
 				}
 			}
 			free( type );

@@ -20,6 +20,7 @@
 
 #include <libavformat/avformat.h>
 #include "hls_playlist.h"
+#include "sub_tracks.h"
 
 //	Adaptive streams described by a manifest rather than HLS playlists (MPEG-DASH, Smooth
 //	Streaming) are given to the segment fetcher as tracks of qualities. A manifest has at most one
@@ -34,6 +35,8 @@ struct STREAM_MANIFEST {
 	int         live;
 	char       *audio_language;   // of the audio track, may be NULL
 	char       *audio_title;
+	SUB_SOURCE *subs;             // subtitle files the manifest lists, nb_subs of them
+	int         nb_subs;
 	// The segments of a quality of a track, a new object. force: reload a live manifest
 	HLS_MEDIA *(*load)( STREAM_MANIFEST *m, int track, int variant, int force );
 	// Work needed on a downloaded segment, optional (see HLS_FETCH_SOURCE)
@@ -62,6 +65,11 @@ STREAM_MANIFEST *smooth_open( const char *url, const STREAM_MANIFEST_IO *io, con
 // the playlist is not such a master, or when it is not played this way (live streams: the video and
 // the audio would have to be lined up).
 STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not );
+
+// The subtitle tracks (EXT-X-MEDIA TYPE=SUBTITLES, not forced ones) of the master playlist at url, in the
+// order of the playlist. Returns how many, *out to free with sub_sources_free(). 0 for a media playlist.
+int hls_subtitle_sources( const char *url, const STREAM_MANIFEST_IO *io, SUB_SOURCE **out );
+void sub_sources_free( SUB_SOURCE *subs, int nb );
 
 void stream_manifest_free( STREAM_MANIFEST *m );
 

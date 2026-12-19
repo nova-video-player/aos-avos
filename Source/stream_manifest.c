@@ -51,7 +51,20 @@ void stream_manifest_free( STREAM_MANIFEST *m )
 		m->destroy( m );
 	for( i = 0; i < MANIFEST_TRACKS; i++ )
 		hls_master_free( m->tracks[i] );
+	sub_sources_free( m->subs, m->nb_subs );
 	free( m->audio_language );
 	free( m->audio_title );
 	free( m );
+}
+
+void sub_sources_free( SUB_SOURCE *subs, int nb )
+{
+	int i;
+
+	for( i = 0; i < nb; i++ ) {
+		free( subs[i].url );
+		free( subs[i].language );
+		free( subs[i].title );
+	}
+	free( subs );
 }

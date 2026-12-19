@@ -102,7 +102,7 @@ STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *i
 	char *final_url = NULL;
 	uint8_t *text;
 	size_t size;
-	int list[64], n, chosen, i;
+	int list[64] = { 0 }, n, chosen, i;
 	const HLS_RENDITION *r;
 	HLS_MEDIA *probe;
 	Hls *h;
@@ -116,6 +116,8 @@ STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *i
 	if( !master || !master->nb_audio || !master->nb_variants )
 		goto fail;
 	n = audio_list( master, list, 64 );
+	if( n <= 0 )
+		goto fail;
 	chosen = io->audio_track > 0 && io->audio_track <= n ? io->audio_track - 1 : -1;
 	if( chosen < 0 ) {
 		chosen = 0;

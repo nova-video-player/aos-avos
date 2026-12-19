@@ -133,6 +133,9 @@ struct HLS_FETCH {
 	int64_t          next_seq;      // live: sequence number of the next segment
 	int              next_part;     // low latency: the part of it, 0 for its start
 	int              ll;            // the live stream has parts: they are downloaded one by one
+	int              ll_refresh;
+	int              ll_hint;       // the parts the playlist hints at are asked for before they are listed
+	int              ll_skip;       // delta playlists (EXT-X-SKIP) are asked for
 	int              ll_lag_check;  // low latency: the position may be moved to the live edge
 	int              ll_block;      // the server holds playlist requests until what they ask for exists
 	int              up_buffer_ms;
@@ -391,6 +394,20 @@ static int load_media( HLS_FETCH *f, int r, int force )
 			return AVERROR(EIO);
 		return install_media( f, r, media );
 	}
+	if( f->ll && f->ll_skip && rung->media && rung->media->open_seq - f->next_seq <= 2 ) {
+		// close to the live edge the older segments are not needed
+		const char *base = rung->variant->url;
+		size_t n = strlen( base ) + 16;
+		char *url = malloc( n );
+		int ret;
+
+		if( url ) {
+			snprintf( url, n, "%s%c_HLS_skip=YES", base, strchr( base, '?' ) ? '&' : '?' );
+			ret = load_url( f, r, url );
+			free( url );
+			return ret;
+		}
+	}
 	return load_url( f, r, rung->variant->url );
 }
 
@@ -408,7 +425,8 @@ static int load_media_block( HLS_FETCH *f, int r, int64_t msn, int part )
 
 		if( !url )
 			return AVERROR(ENOMEM);
-		snprintf( url, n, "%s%c_HLS_msn=%lld&_HLS_part=%d", base, strchr( base, '?' ) ? '&' : '?', (long long)msn, part );
+		snprintf( url, n, "%s%c_HLS_msn=%lld&_HLS_part=%d%s", base, strchr( base, '?' ) ? '&' : '?', (long long)msn, part,
+			f->ll_skip && media && media->open_seq - msn <= 2 ? "&_HLS_skip=YES" : "" );
 		ret = load_url( f, r, url );
 		free( url );
 		if( ret >= 0 || ret == AVERROR_PATCHWELCOME || interrupt_download( f ) )
@@ -1116,7 +1134,7 @@ static void *download_thread( void *arg )
 		double rate = 0;
 		const HLS_SEGMENT *seg;
 		HLS_SEGMENT copy;
-		int is_part = 0, unit_part = 0, prog = 0, behind = 0;
+		int is_part = 0, unit_part = 0, prog = 0, behind = 0, hinted = 0;
 		int64_t unit_seq = 0;
 
 		if( f->eos || f->error || queue_full( f ) ) {
@@ -1142,7 +1160,8 @@ static void *download_thread( void *arg )
 		forced = -1;
 		pthread_mutex_unlock( &f->mutex );
 
-		ret = load_media( f, r, 0 );
+		ret = load_media( f, r, f->ll_refresh );
+		f->ll_refresh = 0;
 		if( ret >= 0 ) {
 			pthread_mutex_lock( &f->mutex );
 			if( f->ll ) {
@@ -1158,6 +1177,29 @@ static void *download_thread( void *arg )
 						ll_start( media, -1, &f->next_seq, &f->next_part );
 						found = ll_find( media, &f->next_seq, &f->next_part, &copy, &is_part );
 					}
+				}
+				if( found == -1 && f->ll_hint && media->preload.url && f->next_seq == media->open_seq && f->next_part == media->open_nb_parts ) {
+					// the part the playlist hints at is asked for now, the server answers when it exists
+					copy = media->segments[media->nb_segments - 1];
+					copy.file = media->preload;
+					copy.duration_ms = media->part_target_ms;
+					copy.seq = f->next_seq;
+					copy.time_ms = ll_end_ms( media );
+					copy.discontinuity = 0;
+					is_part = 1;
+					hinted = 1;
+					found = 0;
+				}
+				if( found == -2 && media->skipped ) {
+					// a delta playlist that does not reach back to where we are: the whole one is needed
+					f->ll_skip = 0;
+					idx = -1;
+					pthread_mutex_unlock( &f->mutex );
+					ret = load_media( f, r, 1 );
+					pthread_mutex_lock( &f->mutex );
+					if( ret < 0 && !f->stop )
+						goto failed;
+					continue;
 				}
 				if( found == -2 ) {
 					logf_( AV_LOG_WARNING, "HLS fetch: fell behind the live playlist\n" );
@@ -1218,6 +1260,14 @@ static void *download_thread( void *arg )
 			abandons++;
 			note_switch( f, lower, "slow download", held );
 			forced = lower;
+			continue;
+		}
+		if( ret < 0 && hinted && !f->stop && f->generation == generation ) {
+			// a server that does not hold a request for the part its playlist hints at is asked the usual way
+			logf_( AV_LOG_WARNING, "HLS fetch: preload hint failed (%s), not used again\n", av_err2str( ret ) );
+			f->ll_hint = 0;
+			entry_free( e );
+			e = NULL;
 			continue;
 		}
 		if( ret < 0 )
@@ -1289,6 +1339,8 @@ static void *download_thread( void *arg )
 		f->queued_ms += e->duration_ms;
 		f->queued_bytes += e->size;
 		pthread_cond_broadcast( &f->cond );
+		if( f->ll && hinted )
+			f->ll_refresh = 1;      // the hint of the next part is in the playlist as it is now
 		continue;
 
 failed:
@@ -1926,6 +1978,8 @@ static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_no
 
 		f->ll = 1;
 		f->ll_block = media->can_block_reload;
+		f->ll_hint = media->can_block_reload;
+		f->ll_skip = media->can_block_reload && media->can_skip_until_ms >= 6 * media->target_ms;
 		ll_start( media, f->source.start_ms, &seq, &part );
 		f->next_seq = seq;
 		f->next_part = part;

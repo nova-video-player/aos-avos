@@ -54,7 +54,10 @@ int main(void){
  HLS_MEDIA*q=hls_parse_media(ll,"http://h/p/m.m3u8");
  if(!q||q->nb_segments!=2||q->nb_parts!=5||!q->can_block_reload||q->part_hold_back_ms!=1500||q->part_target_ms!=500||q->segments[0].first_part!=0||q->segments[0].nb_parts!=2||q->segments[1].first_part!=2||q->segments[1].nb_parts!=2||!q->parts[0].independent||q->parts[1].independent||q->parts[3].file.offset!=100||q->parts[3].file.length!=60||q->open_seq!=22||q->open_first_part!=4||q->open_nb_parts!=1||!q->preload.url||strcmp(q->preload.url,"http://h/p/b1.m4s")||q->ended){puts("FAIL ll");fails++;}
  hls_media_free(q);
- if(hls_parse_media("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:1,\ns.m4s\n","http://h/m.m3u8")){puts("FAIL skip");fails++;}
+ q=hls_parse_media("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=24\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:1,\ns.m4s\n","http://h/m.m3u8");
+ if(!q||q->skipped!=3||q->can_skip_until_ms!=24000||q->segments[0].seq!=13||q->first_seq!=13||q->open_seq!=14){puts("FAIL skip");fails++;}
+ hls_media_free(q);
+ if(hls_parse_media("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:1,\ns.m4s\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n","http://h/m.m3u8")){puts("FAIL skip late");fails++;}
  if(hls_playlist_kind(master)!=0||hls_playlist_kind(media)!=1||hls_playlist_kind("junk")!=-1){puts("FAIL kind");fails++;}
  return fails;}
 '''

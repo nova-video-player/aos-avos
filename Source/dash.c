@@ -55,6 +55,7 @@ typedef struct {
 	int                update_ms;
 	int64_t            clock_offset_ms;   // what the server's clock is ahead of ours
 	int64_t            clock_synced;      // when, ms (monotonic), 0 never
+	int                progressive;       // low latency: the manifest is asked for again soon
 	VariantRef        *refs[MANIFEST_TRACKS];
 	int                nb_refs[MANIFEST_TRACKS];
 	// the sidx of a representation does not change, keep it
@@ -434,7 +435,20 @@ static int media_from_template( Context *c, HLS_MEDIA *m, int *cap )
 	}
 	if( timeline ) {
 		int64_t t = 0, number = start_number;
-		int i, have_t = 0;
+		int i, j, have_t = 0;
+		const char *ato = seg_attr( c, "SegmentTemplate", "availabilityTimeOffset" );
+		const char *complete = seg_attr( c, "SegmentTemplate", "availabilityTimeComplete" );
+		int64_t ato_ms = !ato ? 0 : !strcasecmp( ato, "INF" ) ? INT32_MAX : (int64_t)(atof( ato ) * 1000 + 0.5);
+		int64_t elapsed = -1, last_d_ms = 0;
+
+		if( c->live ) {
+			int64_t ast = parse_time( xml_attr( c->mpd, "availabilityStartTime" ) );
+			if( ast >= 0 )
+				elapsed = c->now_ms - ast - c->period_start_ms;
+		}
+		c->progressive = c->live && elapsed >= 0 && ato_ms > 0 && complete && !strcasecmp( complete, "false" );
+		if( c->progressive )
+			c->live_edge_ms = elapsed;
 		for( i = 0; i < timeline->nb_children; i++ ) {
 			const XmlNode *s = timeline->children[i];
 			int64_t d, r, k;
@@ -451,16 +465,32 @@ static int media_from_template( Context *c, HLS_MEDIA *m, int *cap )
 			r = attr_int( s, "r", 0 );
 			if( d <= 0 )
 				return -1;
+			last_d_ms = scale_ms( d, timescale );
 			if( r < 0 ) {
-				// repeats to the end of the period, or for a live stream as far as it is available
-				int64_t until = c->live ? (wall_ms() - 0) : (c->period_ms >= 0 ? c->period_ms : 0);
-				int64_t limit_ts;
-				if( c->live )
-					return -1;      // needs the availability start, not supported with open ended repeats
-				limit_ts = until * timescale / 1000 + pto;
-				r = (limit_ts - t) / d - 1;
+				// repeats up to the next S, else to the end of the period, or for a live stream as far as it is available
+				int64_t limit_ts = -1;
+
+				for( j = i + 1; j < timeline->nb_children; j++ ) {
+					if( !strcmp( timeline->children[j]->name, "S" ) && xml_attr( timeline->children[j], "t" ) ) {
+						limit_ts = attr_int( timeline->children[j], "t", 0 );
+						break;
+					}
+				}
+				if( limit_ts >= 0 )
+					r = (limit_ts - t) / d - 1;
+				else if( c->live ) {
+					// available: the end of a segment is no later than now, less the part of it that is made after
+					// it can be asked for, and a margin (a segment, for one that is made before it is asked for)
+					int64_t margin = c->progressive ? LL_SAFETY_MS : last_d_ms;
+					int64_t ato_eff = ato_ms > last_d_ms ? last_d_ms : ato_ms;
+
+					if( elapsed < 0 )
+						return -1;
+					r = ((elapsed + ato_eff - margin) * timescale / 1000 + pto - t) / d - 1;
+				} else
+					r = c->period_ms >= 0 ? (c->period_ms * timescale / 1000 + pto - t) / d - 1 : 0;
 				if( r < 0 )
-					r = 0;
+					continue;       // nothing of it yet
 			}
 			for( k = 0; k <= r; k++ ) {
 				char *u = expand( media_t, c->rep_id, c->bandwidth, number, t );
@@ -472,6 +502,9 @@ static int media_from_template( Context *c, HLS_MEDIA *m, int *cap )
 				t += d;
 				number++;
 			}
+		}
+		if( c->progressive ) {
+			c->first_chunk_ms = (int)(last_d_ms - (ato_ms > last_d_ms ? last_d_ms : ato_ms));
 		}
 		return 0;
 	}
@@ -773,7 +806,7 @@ static HLS_MEDIA *dash_load( STREAM_MANIFEST *sm, int track, int variant, int fo
 	HLS_MEDIA *media;
 
 	pthread_mutex_lock( &d->mutex );
-	if( sm->live && mono_ms() - d->loaded >= (force ? 1000 : d->update_ms) ) {
+	if( sm->live && mono_ms() - d->loaded >= (force ? (d->progressive ? 200 : 1000) : d->update_ms) ) {
 		size_t size;
 		char *final_url = NULL;
 		uint8_t *text = hls_http_get( d->io.http, d->io.interrupt, d->io.opaque, d->url, -1, -1, MAX_MPD_BYTES, &size, &final_url );
@@ -797,6 +830,8 @@ static HLS_MEDIA *dash_load( STREAM_MANIFEST *sm, int track, int variant, int fo
 		free( final_url );
 	}
 	media = variant >= 0 && variant < d->nb_refs[track] ? generate( d, d->root, track, variant, 0 ) : NULL;
+	if( media )
+		d->progressive = media->progressive;
 	pthread_mutex_unlock( &d->mutex );
 	return media;
 }

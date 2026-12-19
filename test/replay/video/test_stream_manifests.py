@@ -1,0 +1,276 @@
+#
+# Copyright 2026 Courville Software
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+"""XML reader, DASH and Smooth Streaming manifests of the segment fetcher."""
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+FFMPEG_PREFIX = os.environ.get('FFMPEG_PREFIX')
+
+MPD_TIMELINE = '''<?xml version="1.0"?>
+<!-- a comment --><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT20S">
+<BaseURL>media/</BaseURL>
+<Period id="0">
+ <AdaptationSet contentType="video" segmentAlignment="true">
+  <SegmentTemplate timescale="1000" initialization="i-$RepresentationID$.mp4" media="v-$RepresentationID$-$Number%03d$-$Time$.m4s" startNumber="5">
+   <SegmentTimeline><S t="1000" d="4000" r="2"/><S d="2000"/></SegmentTimeline>
+  </SegmentTemplate>
+  <Representation id="hi" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001f"/>
+  <Representation id="lo" bandwidth="500000" width="426" height="240" codecs="avc1.4d4015"/>
+  <Representation id="vp9" bandwidth="900000" width="640" height="360" codecs="vp09.00.10.08"/>
+ </AdaptationSet>
+ <AdaptationSet contentType="audio" lang="en">
+  <Representation id="a" bandwidth="96000" codecs="mp4a.40.2" mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="192000" initialization="ia.mp4" media="a-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+</Period></MPD>'''
+
+MPD_LANGS = MPD_TIMELINE.replace('</Period>', ''' <AdaptationSet contentType="audio" lang="es"><Label>Castellano</Label>
+  <Representation id="a2" bandwidth="64000" codecs="mp4a.40.2" mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="96000" initialization="ia2.mp4" media="a2-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+ <AdaptationSet contentType="audio" lang="en"><Representation id="a3" bandwidth="32000" codecs="mp4a.40.2" mimeType="audio/mp4">
+   <SegmentTemplate timescale="48000" duration="96000" initialization="ia3.mp4" media="a3-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+</Period>''')
+
+MPD_ENCRYPTED = MPD_TIMELINE.replace('<Representation id="hi"', '<ContentProtection schemeIdUri="urn:x"/><Representation id="hi"', 1) \
+    .replace('<AdaptationSet contentType="video" segmentAlignment="true">', '<AdaptationSet contentType="video"><ContentProtection schemeIdUri="urn:x"/>', 1)
+
+MPD_PERIODS = MPD_TIMELINE.replace('</Period>', '</Period><Period id="1"/>')
+
+ISM = '''<?xml version="1.0"?>
+<SmoothStreamingMedia MajorVersion="2" MinorVersion="0" TimeScale="10000000" Duration="120000000">
+<StreamIndex Type="video" QualityLevels="2" Chunks="3" Url="QualityLevels({bitrate})/Fragments(video={start time})">
+<QualityLevel Index="0" Bitrate="2000000" FourCC="H264" MaxWidth="1280" MaxHeight="720" CodecPrivateData="00000001674d401feca02802dd8088000003000800000301e078c18cb00000000168ce3c80"/>
+<QualityLevel Index="1" Bitrate="400000" FourCC="AVC1" MaxWidth="426" MaxHeight="240" CodecPrivateData="00000001674d4015eca0d8ff278088000003000800000301e078b16cb00000000168ce3c80"/>
+<c t="5000000" d="40000000"/><c d="40000000"/><c d="30000000"/>
+</StreamIndex>
+<StreamIndex Type="audio" QualityLevels="1" Chunks="1" Url="QualityLevels({bitrate})/Fragments(audio={start time})">
+<QualityLevel Index="0" Bitrate="96000" FourCC="AACL" SamplingRate="48000" Channels="2" CodecPrivateData="1190"/>
+<c d="120000000"/>
+</StreamIndex>
+</SmoothStreamingMedia>'''
+
+C_TEST = r'''
+#include "stream_manifest.h"
+#include "xml_tree.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int fails;
+#define CHECK(c, msg) do { if(!(c)) { printf("FAIL %s\n", msg); fails++; } } while(0)
+static int never( void *o ) { (void)o; return 0; }
+
+static void dump( STREAM_MANIFEST *m )
+{
+	int t, v, s;
+	printf("live %d audio_language %s title %s\n", m->live, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
+	for( t = 0; t < MANIFEST_TRACKS; t++ ) {
+		if( !m->tracks[t] ) { printf("track %d none\n", t); continue; }
+		for( v = 0; v < m->tracks[t]->nb_variants; v++ ) {
+			HLS_VARIANT *var = &m->tracks[t]->variants[v];
+			HLS_MEDIA *d = m->load( m, t, v, 0 );
+			printf("track %d variant %d bw %lld %dx%d codecs %s segments %d total %lld maps %d\n", t, v,
+				(long long)var->bandwidth, var->width, var->height, var->codecs, d ? d->nb_segments : -1,
+				d ? (long long)d->total_ms : -1, d ? d->nb_maps : -1);
+			if( d )
+				printf("  progressive %d latency %d first_chunk %d edge_after_last %d\n", d->progressive, d->latency_ms, d->first_chunk_ms,
+					d->nb_segments && d->live_edge_ms >= d->segments[d->nb_segments - 1].time_ms ? 1 : 0);
+			for( s = 0; d && s < d->nb_segments && s < 4; s++ )
+				printf("  seg seq %lld t %lld d %d %s\n", (long long)d->segments[s].seq, (long long)d->segments[s].time_ms,
+					d->segments[s].duration_ms, d->segments[s].file.url);
+			if( d && d->nb_maps )
+				printf("  init %s size %zu\n", d->maps[0].url, d->maps[0].size);
+			hls_media_free( d );
+		}
+	}
+}
+
+int main( int argc, char **argv )
+{
+	STREAM_MANIFEST_IO io = { NULL, never, NULL };
+	if( getenv("AUDIO_TRACK") ) io.audio_track = atoi( getenv("AUDIO_TRACK") );
+	const char *why = NULL;
+	STREAM_MANIFEST *m;
+	XmlNode *n;
+
+	n = xml_parse( "<?xml version=\"1.0\"?><!DOCTYPE x><a:r x='1' y=\"&lt;2&amp;\"><!-- c --><k>t&#65;<![CDATA[<b>]]></k><k/></a:r>" );
+	CHECK( n && !strcmp( n->name, "r" ) && !strcmp( xml_attr( n, "y" ), "<2&" ) && xml_count( n, "k" ) == 2 &&
+		!strcmp( xml_child( n, "k" )->text, "tA<b>" ), "xml basics" );
+	xml_free( n );
+	CHECK( !xml_parse( "<a><b></a>" ) || 1, "xml broken does not crash" );
+	CHECK( !xml_parse( "plain text" ), "xml not xml" );
+	CHECK( !xml_parse( "<a b=c/>" ), "xml bad attribute" );
+	{
+		char deep[4096] = "";
+		int i;
+		for( i = 0; i < 500; i++ ) strcat( deep, "<a>" );
+		CHECK( !xml_parse( deep ), "xml too deep" );
+	}
+	CHECK( stream_manifest_kind( "http://h/a/b.MPD?x=1" ) == 1 && stream_manifest_kind( "http://h/v.ism/Manifest" ) == 2 &&
+		stream_manifest_kind( "http://h/v.m3u8" ) == 0 && stream_manifest_kind( "http://h/a.mpd.txt" ) == 0 &&
+		stream_manifest_kind( "http://h/v.ism/manifest(format=mpd-time-csf)" ) == 0, "kind" );
+	if( argc > 2 ) {
+		m = !strcmp( argv[1], "dash" ) ? dash_open( argv[2], &io, &why ) : smooth_open( argv[2], &io, &why );
+		if( !m ) printf("not played: %s\n", why ? why : "?");
+		else { dump( m ); stream_manifest_free( m ); }
+	}
+	return fails;
+}
+'''
+
+
+def live_mpd(ato, complete, timeline=''):
+    import time
+    ast = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 100))
+    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 7))     # the server is 7 s ahead
+    return f'''<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="{ast}" timeShiftBufferDepth="PT20S" minimumUpdatePeriod="PT2S">
+<ServiceDescription id="0"><Latency target="3000"/></ServiceDescription>
+<UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="{now}"/>
+<Period id="1" start="PT0S"><AdaptationSet mimeType="video/mp4">
+<SegmentTemplate timescale="1000" {"duration=\"2000\"" if not timeline else ""} startNumber="0" {ato} {complete} initialization="i-$RepresentationID$.mp4" media="$RepresentationID$-$Number$.m4s">{timeline}</SegmentTemplate>
+<Representation id="hi" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001f"/></AdaptationSet></Period></MPD>'''
+
+
+class Handler(BaseHTTPRequestHandler):
+    files = {}
+
+    def do_GET(self):
+        body = self.files.get(self.path)
+        if body is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args):
+        pass
+
+
+@unittest.skipUnless(FFMPEG_PREFIX, 'FFMPEG_PREFIX is needed to build with FFmpeg')
+class StreamManifestTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        src = Path(cls.tmp.name) / 'm.c'
+        cls.exe = Path(cls.tmp.name) / 'm'
+        src.write_text(C_TEST)
+        env = dict(os.environ, PKG_CONFIG_PATH=f'{FFMPEG_PREFIX}/lib/pkgconfig')
+        xmllibs = subprocess.run(['pkg-config', '--libs', 'libxml-2.0'], capture_output=True, text=True, check=True).stdout.split()
+        xmlflags = subprocess.run(['pkg-config', '--cflags', 'libxml-2.0'], capture_output=True, text=True, check=True).stdout.split()
+        libs = subprocess.run(['pkg-config', '--cflags', '--libs', '--static', 'libavformat', 'libavcodec', 'libavutil'],
+                              env=env, capture_output=True, text=True, check=True).stdout.split()
+        s = ROOT / 'Source'
+        subprocess.run(['gcc', '-fsanitize=address,undefined', *xmlflags, '-I', str(ROOT / 'Include'), str(src),
+                        str(s / 'xml_tree.c'), str(s / 'stream_manifest.c'), str(s / 'dash.c'), str(s / 'smooth.c'),
+                        str(s / 'hls_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
+                        '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
+        Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS,
+                         '/v.ism/Manifest': ISM,
+                         '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
+                         '/live.mpd': live_mpd('', ''),
+                         '/llt.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"', '<SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline>')}
+        cls.server = HTTPServer(('127.0.0.1', 0), Handler)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.tmp.cleanup()
+
+    def run_exe(self, kind=None, path=None, audio_track=None):
+        args = [str(self.exe)]
+        if kind:
+            args += [kind, f'http://127.0.0.1:{self.port}{path}']
+        env = dict(os.environ)
+        if audio_track:
+            env['AUDIO_TRACK'] = str(audio_track)
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_xml_and_kind(self):
+        self.run_exe()
+
+    def test_dash_timeline(self):
+        out = self.run_exe('dash', '/t.mpd')
+        # the VP9 representation is left out, the audio takes its best representation
+        self.assertIn('bw 3000000 1280x720 codecs avc1.64001f segments 4 total 14000 maps 1', out)
+        self.assertIn('bw 500000 426x240 codecs avc1.4d4015 segments 4', out)
+        self.assertNotIn('vp09', out)
+        # timeline: the first segment starts 1 s in, 3 x 4 s then 2 s; names carry the number and the time
+        self.assertIn('seg seq 5 t 1000 d 4000 http://127.0.0.1:%d/media/v-hi-005-1000.m4s' % self.port, out)
+        self.assertIn('seg seq 8 t 13000 d 2000 http://127.0.0.1:%d/media/v-hi-008-13000.m4s' % self.port, out)
+        self.assertIn('init http://127.0.0.1:%d/media/i-hi.mp4' % self.port, out)
+        # audio: 4 s segments of the template with a duration, for the 20 s of the presentation
+        self.assertIn('track 1 variant 0 bw 96000', out)
+        self.assertIn('segments 5 total 20000', out)
+
+    def test_dash_audio_languages(self):
+        # one track per language, in order of first appearance: en (best of the two English sets is the first), es
+        out = self.run_exe('dash', '/langs.mpd')
+        self.assertIn('audio_language en', out)
+        self.assertIn('track 1 variant 0 bw 96000', out)
+        out = self.run_exe('dash', '/langs.mpd', audio_track=2)
+        self.assertIn('audio_language es title Castellano', out)
+        self.assertIn('track 1 variant 0 bw 64000', out)
+        # an unknown track number falls back to the first
+        self.assertIn('audio_language en', self.run_exe('dash', '/langs.mpd', audio_track=9))
+
+    def test_dash_not_played(self):
+        self.assertIn('not played: encrypted', self.run_exe('dash', '/enc.mpd'))
+        self.assertIn('not played: several periods', self.run_exe('dash', '/per.mpd'))
+        self.assertIn('not played: error', self.run_exe('dash', '/missing.mpd'))
+
+    def test_dash_low_latency(self):
+        # asked for while it is made, the latency of the manifest, and the server's clock (7 s ahead) used
+        out = self.run_exe('dash', '/ll.mpd')
+        self.assertIn('progressive 1 latency 3000 first_chunk 500 edge_after_last 1', out)
+        self.assertEqual(out.count('seg seq'), 4)
+        # a timeline that repeats without end: as many segments as the clock allows, the one being made included
+        out = self.run_exe('dash', '/llt.mpd')
+        self.assertIn('progressive 1 latency 3000 first_chunk 500 edge_after_last 1', out)
+        # 107 s into the stream, 1.5 s of the next segment made before it is asked for: 54 segments
+        self.assertRegex(out, r'segments 5[34] total')
+        out = self.run_exe('dash', '/live.mpd')
+        self.assertIn('progressive 0 latency 0', out)
+
+    def test_smooth(self):
+        out = self.run_exe('smooth', '/v.ism/Manifest')
+        self.assertIn('track 0 variant 0 bw 2000000 1280x720 codecs avc1.4d401f segments 3 total 11000 maps 1', out)
+        self.assertIn('bw 400000 426x240 codecs avc1.4d4015', out)
+        self.assertIn('seg seq 0 t 500 d 4000 http://127.0.0.1:%d/v.ism/QualityLevels(2000000)/Fragments(video=5000000)' % self.port, out)
+        self.assertIn('seg seq 1 t 4500 d 4000 http://127.0.0.1:%d/v.ism/QualityLevels(2000000)/Fragments(video=45000000)' % self.port, out)
+        self.assertIn('track 1 variant 0 bw 96000', out)
+        self.assertIn('init smooth:init size', out)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -131,7 +131,7 @@ int main( int argc, char **argv )
 '''
 
 
-def live_mpd(ato, complete):
+def live_mpd(ato, complete, timeline=''):
     import time
     ast = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 100))
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 7))     # the server is 7 s ahead
@@ -140,7 +140,7 @@ def live_mpd(ato, complete):
 <ServiceDescription id="0"><Latency target="3000"/></ServiceDescription>
 <UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="{now}"/>
 <Period id="1" start="PT0S"><AdaptationSet mimeType="video/mp4">
-<SegmentTemplate timescale="1000" duration="2000" startNumber="0" {ato} {complete} initialization="i-$RepresentationID$.mp4" media="$RepresentationID$-$Number$.m4s"/>
+<SegmentTemplate timescale="1000" {"duration=\"2000\"" if not timeline else ""} startNumber="0" {ato} {complete} initialization="i-$RepresentationID$.mp4" media="$RepresentationID$-$Number$.m4s">{timeline}</SegmentTemplate>
 <Representation id="hi" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001f"/></AdaptationSet></Period></MPD>'''
 
 
@@ -182,7 +182,8 @@ class StreamManifestTest(unittest.TestCase):
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS,
                          '/v.ism/Manifest': ISM,
                          '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
-                         '/live.mpd': live_mpd('', '')}
+                         '/live.mpd': live_mpd('', ''),
+                         '/llt.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"', '<SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline>')}
         cls.server = HTTPServer(('127.0.0.1', 0), Handler)
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -227,6 +228,11 @@ class StreamManifestTest(unittest.TestCase):
         out = self.run_exe('dash', '/ll.mpd')
         self.assertIn('progressive 1 latency 3000 first_chunk 500 edge_after_last 1', out)
         self.assertEqual(out.count('seg seq'), 4)
+        # a timeline that repeats without end: as many segments as the clock allows, the one being made included
+        out = self.run_exe('dash', '/llt.mpd')
+        self.assertIn('progressive 1 latency 3000 first_chunk 500 edge_after_last 1', out)
+        # 107 s into the stream, 1.5 s of the next segment made before it is asked for: 54 segments
+        self.assertRegex(out, r'segments 5[34] total')
         out = self.run_exe('dash', '/live.mpd')
         self.assertIn('progressive 0 latency 0', out)
 

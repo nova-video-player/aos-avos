@@ -25,7 +25,7 @@
 
 #include "hls_stream.h"
 #include "stream_manifest.h"
-#include "sub_tracks.h"
+#include "manifest_subtitles.h"
 
 typedef struct {
 	STREAM_MANIFEST *m;

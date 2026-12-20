@@ -20,7 +20,7 @@
 
 #include <libavformat/avformat.h>
 #include "hls_playlist.h"
-#include "sub_tracks.h"
+#include "manifest_subtitles.h"
 
 //	Adaptive streams described by a manifest rather than HLS playlists (MPEG-DASH, Smooth
 //	Streaming) are given to the segment fetcher as tracks of qualities. A manifest has at most one

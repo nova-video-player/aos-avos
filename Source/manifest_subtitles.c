@@ -27,7 +27,7 @@
 #include "hls_fetch.h"
 #include "hls_playlist.h"
 #include "sub_text.h"
-#include "sub_tracks.h"
+#include "manifest_subtitles.h"
 #include "xml_tree.h"
 
 #define MAX_FILE_BYTES   (8 * 1024 * 1024)

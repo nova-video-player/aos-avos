@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef SUB_TRACKS_H
-#define SUB_TRACKS_H
+#ifndef MANIFEST_SUBTITLES_H
+#define MANIFEST_SUBTITLES_H
 
 #include <stdint.h>
 #include <libavutil/dict.h>

@@ -28,7 +28,7 @@ FFMPEG_PREFIX = os.environ.get('FFMPEG_PREFIX')
 
 C_TEST = r"""
 #include "sub_text.h"
-#include "sub_tracks.h"
+#include "manifest_subtitles.h"
 #include "hls_fetch.h"
 #include <libavutil/mem.h>
 #include <stdio.h>
@@ -96,13 +96,13 @@ int main( int argc, char **argv )
 			}
 			s.segments = segments;
 		}
-		rc = sub_source_write( &s, NULL, NULL, NULL, atoll( argv[3] ), "/tmp/sub_tracks_test.vtt" );
-		f = fopen( "/tmp/sub_tracks_test.vtt", "rb" );
+		rc = sub_source_write( &s, NULL, NULL, NULL, atoll( argv[3] ), "/tmp/manifest_subtitles_test.vtt" );
+		f = fopen( "/tmp/manifest_subtitles_test.vtt", "rb" );
 		if( f ) {
 			size_t n = fread( buffer, 1, sizeof(buffer) - 1, f );
 			buffer[n] = 0;
 			fclose( f );
-			remove( "/tmp/sub_tracks_test.vtt" );
+			remove( "/tmp/manifest_subtitles_test.vtt" );
 		}
 		if( rc ) {
 			puts( "refused" );
@@ -215,7 +215,7 @@ class SubTracksTest(unittest.TestCase):
         cls.exe = tmp / 't'
         src.write_text(C_TEST)
         subprocess.run(['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-I', str(ROOT / 'Include'), str(src),
-                        str(ROOT / 'Source/sub_tracks.c'), str(ROOT / 'Source/sub_text.c'),
+                        str(ROOT / 'Source/manifest_subtitles.c'), str(ROOT / 'Source/sub_text.c'),
                         str(ROOT / 'Source/hls_playlist.c'), str(ROOT / 'Source/xml_tree.c'),
                         '-o', str(cls.exe)] + libs + ['-lpthread', '-lm'], check=True)
         cls.files = tmp / 'files'

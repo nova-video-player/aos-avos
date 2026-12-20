@@ -21,12 +21,27 @@
 #include <strings.h>
 
 #include "sub_text.h"
-#include "sub_text_priv.h"
-#include "xml_tree.h"
 
 // ---------------------------------------------------------------- output text with override blocks
 
-void st_put( Buf *b, const char *s, size_t len )
+typedef struct {
+	char  *s;
+	size_t n, cap;
+	int    err;
+} Buf;
+
+typedef struct {
+	int bold, italic, underline;
+	int color;                      // 0xBBGGRR, -1 for the colour of the style of the subtitle
+} Fmt;
+
+
+static const Fmt FMT_PLAIN = { 0, 0, 0, -1 };
+
+enum { TOP = 0, MIDDLE = 1, BOTTOM = 2 };
+enum { LEFT = 0, CENTER = 1, RIGHT = 2 };
+
+static void st_put( Buf *b, const char *s, size_t len )
 {
 	if( b->err )
 		return;
@@ -46,13 +61,13 @@ void st_put( Buf *b, const char *s, size_t len )
 	b->s[b->n] = 0;
 }
 
-void st_puts( Buf *b, const char *s )
+static void st_puts( Buf *b, const char *s )
 {
 	st_put( b, s, strlen( s ) );
 }
 
 // A character of a text. A brace would open a block, so the full width one is used.
-void st_put_char( Buf *b, const char *p, size_t len )
+static void st_put_char( Buf *b, const char *p, size_t len )
 {
 	if( len == 1 && *p == '{' )
 		st_puts( b, "\xEF\xBD\x9B" );
@@ -63,7 +78,7 @@ void st_put_char( Buf *b, const char *p, size_t len )
 }
 
 // The block that goes from the format cur to the format want
-void st_put_fmt( Buf *b, Fmt *cur, const Fmt *want )
+static void st_put_fmt( Buf *b, Fmt *cur, const Fmt *want )
 {
 	char block[96];
 	size_t n = 0;
@@ -114,7 +129,7 @@ static int named_color( const char *s, size_t len )
 }
 
 // "#RRGGBB", "#RRGGBBAA", "rgb(r,g,b)", "rgba(r,g,b,a)" or a name; -1 when it is none of them
-int st_parse_color( const char *s )
+int sub_color_bgr( const char *s )
 {
 	unsigned r, g, b;
 
@@ -140,7 +155,7 @@ int st_parse_color( const char *s )
 // ---------------------------------------------------------------- placement
 
 // The {\an} block for a place, nothing for the usual one (bottom, centre) which the style gives
-void st_put_place( Buf *b, int vertical, int horizontal )
+static void st_put_place( Buf *b, int vertical, int horizontal )
 {
 	char block[32];
 
@@ -150,7 +165,7 @@ void st_put_place( Buf *b, int vertical, int horizontal )
 	st_puts( b, block );
 }
 
-int st_vertical_of( double percent )
+static int st_vertical_of( double percent )
 {
 	return percent < 33 ? TOP : percent < 66 ? MIDDLE : BOTTOM;
 }

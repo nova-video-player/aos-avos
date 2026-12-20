@@ -101,8 +101,8 @@ int main(void)
 
 	CHECK( rc == 0 );
 	// cues in the file keep their text and times; NOTE blocks, backwards cues and settings are gone
-	CHECK( strstr( t, "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\n{\\an1}One\nline two\n\n01:00:00.000 --> 01:00:01.000\nLate\n\n" ) );
-	CHECK( !strstr( t, "hidden" ) && !strstr( t, "Backwards" ) && !strstr( t, "align" ) );
+	CHECK( strstr( t, "WEBVTT\n\n00:00:01.500 --> 00:00:03.000 align:start\nOne\nline two\n\n01:00:00.000 --> 01:00:01.000\nLate\n\n" ) );
+	CHECK( !strstr( t, "hidden" ) && !strstr( t, "Backwards" ) );
 	free( t );
 
 	// the segments of an on demand playlist: one file, the cue in both segments once, times from the start
@@ -138,7 +138,7 @@ int main(void)
 		CHECK( rc == 0 );
 		f = fopen( "/tmp/sub_tracks_dash.vtt", "rb" );
 		if( f ) { fread( buffer, 1, 511, f ); fclose( f ); remove( "/tmp/sub_tracks_dash.vtt" ); }
-		CHECK( strstr( buffer, "00:00:01.000 --> 00:00:02.000\n{\\an8}First\n\n00:00:05.000 --> 00:00:06.000\nSecond\n\n" ) );
+		CHECK( strstr( buffer, "00:00:01.000 --> 00:00:02.000 line:0\nFirst\n\n00:00:05.000 --> 00:00:06.000\nSecond\n\n" ) );
 	}
 	free( written( "http://h/live.m3u8", 0, &rc ) );
 	CHECK( rc != 0 );
@@ -174,7 +174,7 @@ class SubTracksTest(unittest.TestCase):
             src.write_text(C_TEST.replace('/*BINARY*/', binary_blobs()))
             subprocess.run(['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-I', str(ROOT / 'Include'),
                             str(src), str(ROOT / 'Source/sub_tracks.c'), str(ROOT / 'Source/hls_playlist.c'),
-                            str(ROOT / 'Source/sub_text.c'), str(ROOT / 'Source/sub_mp4.c'), str(ROOT / 'Source/xml_tree.c'), '-I', '/usr/include/libxml2',
+                            str(ROOT / 'Source/sub_text.c'), str(ROOT / 'Source/sub_ttml.c'), str(ROOT / 'Source/sub_mp4.c'), str(ROOT / 'Source/xml_tree.c'), '-I', '/usr/include/libxml2',
                             '-o', str(exe)] + libs + ['-lpthread', '-lm', '-lxml2'], check=True)
             result = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

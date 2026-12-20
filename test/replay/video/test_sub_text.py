@@ -30,12 +30,14 @@ C_TEST = r"""
 #include <stdlib.h>
 #include <string.h>
 
-static void show( void *ctx, int64_t s, int64_t e, const char *text )
+static void show( void *ctx, int64_t s, int64_t e, const char *text, const char *settings )
 {
 	(void)ctx;
 	printf( "%lld %lld ", (long long)s, (long long)e );
 	for( ; *text; text++ )
 		putchar( *text == '\n' ? '|' : *text );
+	if( settings )
+		printf( " @%s", settings );
 	putchar( '\n' );
 }
 
@@ -161,7 +163,7 @@ def run(*args):
         exe = Path(tmp) / 't'
         src.write_text(C_TEST)
         subprocess.run(['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-I', str(ROOT / 'Include'),
-                        '-I', '/usr/include/libxml2', str(src), str(ROOT / 'Source/sub_text.c'),
+                        '-I', '/usr/include/libxml2', str(src), str(ROOT / 'Source/sub_text.c'), str(ROOT / 'Source/sub_ttml.c'),
                         str(ROOT / 'Source/sub_mp4.c'), str(ROOT / 'Source/xml_tree.c'),
                         '-o', str(exe), '-lxml2'], check=True)
         paths = []
@@ -192,7 +194,7 @@ class SubTextTest(unittest.TestCase):
         self.assertEqual(run('ttml', (TTML.encode(),)), [
             '11500 13000 Hello {\\c&H00FFFF&}yellow {\\i1}both {\\i0\\c}world|second \uff5bline\uff5d',
             '15000 17000 {\\an9}{\\b1\\u1}Top',
-            '15000 16000 {\\c&H0000FF&}Ticks & red',
+            '15000 16000 {\\c&H0000FF&}Ticks &amp; red',
             '30400 31000 {\\c&HFF8000&}Frames',
             'count 4'])
 
@@ -205,7 +207,7 @@ class SubTextTest(unittest.TestCase):
         samples = [wvtt_sample('<i>One</i>', 'line:10%'), box(b'vtte'), wvtt_sample('Two')]
         seg = segment(samples, 5000, [1000, 500, 2000])
         out = run('mp4', (init,), (seg,))
-        self.assertEqual(out, ['5000 6000 {\\an8}{\\i1}One', '6500 8500 Two', 'count 2'])
+        self.assertEqual(out, ['5000 6000 <i>One</i> @line:10%', '6500 8500 Two', 'count 2'])
         # a file that holds its own moov
         self.assertEqual(run('mp4', (init + seg,))[-1], 'count 2')
 

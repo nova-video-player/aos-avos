@@ -37,6 +37,7 @@ typedef struct {
 	int     dur_ms;
 	int     absolute;  // start_ms is on the timeline of the stream, else from its start
 	char   *text;
+	char   *settings;  // of the timing line, may be NULL
 } SUB_CUE;
 
 typedef struct SUB_TRACK SUB_TRACK;
@@ -95,18 +96,37 @@ static const char *vtt_time( const char *p, int64_t *ms )
 	return p;
 }
 
-static void add_cue( SUB_TRACK *t, int64_t start, int dur, int absolute, const char *text )
+static void add_cue( SUB_TRACK *t, int64_t start, int dur, int absolute, const char *text, const char *settings )
 {
 	int i;
-	char *copy;
+	char *copy, *set = NULL;
 
 	copy = strdup( text );
 	if( !copy )
 		return;
+	if( settings && *settings ) {
+		// one line, nothing else on it than the settings
+		char *e;
+
+		set = strdup( settings + strspn( settings, " \t" ) );
+		if( set ) {
+			for( e = set; *e; e++ ) {
+				if( *e == '\n' || *e == '\r' )
+					*e = ' ';
+			}
+			while( e > set && (e[-1] == ' ' || e[-1] == '\t') )
+				*--e = 0;
+			if( !*set ) {
+				free( set );
+				set = NULL;
+			}
+		}
+	}
 	pthread_mutex_lock( &t->mutex );
 	if( t->nb >= MAX_CUES ) {
 		pthread_mutex_unlock( &t->mutex );
 		free( copy );
+		free( set );
 		return;
 	}
 	if( t->nb == t->cap ) {
@@ -115,6 +135,7 @@ static void add_cue( SUB_TRACK *t, int64_t start, int dur, int absolute, const c
 		if( !n ) {
 			pthread_mutex_unlock( &t->mutex );
 			free( copy );
+			free( set );
 			return;
 		}
 		t->cues = n;
@@ -130,6 +151,7 @@ static void add_cue( SUB_TRACK *t, int64_t start, int dur, int absolute, const c
 			if( !strcmp( t->cues[j].text, copy ) ) {
 				pthread_mutex_unlock( &t->mutex );
 				free( copy );
+				free( set );
 				return;
 			}
 		}
@@ -139,6 +161,7 @@ static void add_cue( SUB_TRACK *t, int64_t start, int dur, int absolute, const c
 	t->cues[i].dur_ms = dur;
 	t->cues[i].absolute = absolute;
 	t->cues[i].text = copy;
+	t->cues[i].settings = set;
 	t->nb++;
 	pthread_mutex_unlock( &t->mutex );
 }
@@ -273,15 +296,9 @@ static int vtt_parse( SUB_TRACK *t, const char *text, int first_only_count )
 			p = e + 1;
 		}
 		if( len && stop > start ) {
-			char *ass;
-
 			payload[len] = 0;
-			ass = sub_vtt_cue_to_ass( payload, settings );
-			if( ass && *ass ) {
-				add_cue( t, start + shift, (int)(stop - start), absolute, ass );
-				count++;
-			}
-			free( ass );
+			add_cue( t, start + shift, (int)(stop - start), absolute, payload, settings );
+			count++;
 		}
 	}
 	free( payload );
@@ -304,12 +321,12 @@ typedef struct {
 	int        absolute;
 } CueSink;
 
-static void cue_sink( void *ctx, int64_t start, int64_t end, const char *text )
+static void cue_sink( void *ctx, int64_t start, int64_t end, const char *text, const char *settings )
 {
 	CueSink *k = ctx;
 
 	if( end > start )
-		add_cue( k->t, start, (int)(end - start), k->absolute, text );
+		add_cue( k->t, start, (int)(end - start), k->absolute, text, settings );
 }
 
 // WebVTT, TTML or an MP4 with text samples, as the bytes say
@@ -380,8 +397,10 @@ static void track_free( SUB_TRACK *t )
 		free( t->segments[i] );
 	free( t->segments );
 	av_free( t->init );
-	for( i = 0; i < t->nb; i++ )
+	for( i = 0; i < t->nb; i++ ) {
 		free( t->cues[i].text );
+		free( t->cues[i].settings );
+	}
 	free( t->cues );
 	pthread_mutex_destroy( &t->mutex );
 	free( t );
@@ -520,6 +539,8 @@ done:
 		put_time( f, start );
 		fputs( " --> ", f );
 		put_time( f, start + c->dur_ms );
+		if( c->settings )
+			fprintf( f, " %s", c->settings );
 		fputc( '\n', f );
 		// no empty line inside a cue, it would end it
 		for( p = c->text; *p; p++ ) {

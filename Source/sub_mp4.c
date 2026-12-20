@@ -123,7 +123,7 @@ static void wvtt_sample( Out *o, Span s, int64_t start, int64_t end )
 	while( next_box( &in, &type, &c, &box ) ) {
 		if( type == FOURCC( 'v', 't', 't', 'c' ) ) {
 			Span cin = c, d;
-			char *payload = NULL, *settings = NULL, *text;
+			char *payload = NULL, *settings = NULL;
 			uint32_t t2;
 			const uint8_t *b2;
 
@@ -143,12 +143,8 @@ static void wvtt_sample( Out *o, Span s, int64_t start, int64_t end )
 				}
 			}
 			if( payload && *payload ) {
-				text = sub_vtt_cue_to_ass( payload, settings );
-				if( text && *text ) {
-					o->fn( o->ctx, start, end, text );
-					o->count++;
-				}
-				free( text );
+				o->fn( o->ctx, start, end, payload, settings );
+				o->count++;
 			}
 			free( payload );
 			free( settings );

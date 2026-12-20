@@ -20,14 +20,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-//	The text formats of the subtitles of a manifest, turned into cues whose text is what the shared
-//	subtitle text layer (srt_text_to_ass) takes: lines separated by '\n' and the styling and the place on
-//	the screen as ASS override blocks ({\b1}, {\i1}, {\u1}, {\c&HBBGGRR&}, {\an8}). Nothing here does I/O.
-//	A '{' or '}' in a text is replaced by its full width form, so it is never taken for a block.
+//	The text formats of the subtitles of a manifest (TTML, MP4 text samples) as cues of the WebVTT subtitle file that
+//	is written for the external subtitle pipeline, and the one translation of WebVTT cue text to what the shared subtitle
+//	text layer (srt_text_to_ass) takes, used by the WebVTT parser (subtitle_vtt.c): lines separated by '\n' and the
+//	styling and the place on the screen as ASS override blocks ({\b1}, {\i1}, {\u1}, {\c&HBBGGRR&}, {\an8}).
+//	Nothing here does I/O. A '{' or '}' in a text that does not start an override block is replaced by its full
+//	width form, so it is never taken for one.
 
-typedef void (*SUB_CUE_FN)( void *ctx, int64_t start_ms, int64_t end_ms, const char *text );
+// A cue. The text is WebVTT cue text (tags and entities of WebVTT) and settings the settings of its timing line (may be
+// NULL), or, when it comes from TTML, text with ASS override blocks for the style and the place, escaped like WebVTT.
+typedef void (*SUB_CUE_FN)( void *ctx, int64_t start_ms, int64_t end_ms, const char *text, const char *settings );
 
-// The text of a WebVTT cue (its payload and the settings of its timing line, may be NULL), malloc'ed
+// The text of a WebVTT cue (its payload and the settings of its timing line, may be NULL) with ASS override
+// blocks in place of the tags and the settings, entities decoded; override blocks already in the payload stay. malloc'ed
 char *sub_vtt_cue_to_ass( const char *payload, const char *settings );
 
 // A TTML / IMSC document, times from the start of its timeline. Returns the number of cues, -1 when

@@ -38,6 +38,9 @@ typedef struct XmlNode {
 
 // Parses text (NUL terminated). NULL when it is not well formed enough or too deep or large.
 XmlNode *xml_parse( const char *text );
+// The same, but the text between the elements is kept in its place as children named "#text" (their text
+// field is the text), for documents like TTML where text and elements are mixed.
+XmlNode *xml_parse_mixed( const char *text );
 void     xml_free( XmlNode *root );
 
 const char *xml_attr( const XmlNode *node, const char *name );        // NULL when absent

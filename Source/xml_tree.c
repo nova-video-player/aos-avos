@@ -54,7 +54,7 @@ static int append_text( XmlNode *n, const xmlChar *s )
 }
 
 // Copies the libxml2 element into the tree
-static XmlNode *convert( const xmlNode *src, XmlNode *parent, int depth, int *nodes )
+static XmlNode *convert( const xmlNode *src, XmlNode *parent, int depth, int *nodes, int mixed )
 {
 	XmlNode *n;
 	const xmlAttr *a;
@@ -102,12 +102,34 @@ static XmlNode *convert( const xmlNode *src, XmlNode *parent, int depth, int *no
 				return NULL;
 			}
 			n->children = v;
-			child = convert( c, n, depth + 1, nodes );
+			child = convert( c, n, depth + 1, nodes, mixed );
 			if( !child ) {
 				xml_free( n );
 				return NULL;
 			}
 			n->children[n->nb_children++] = child;
+		} else if( (c->type == XML_TEXT_NODE || c->type == XML_CDATA_SECTION_NODE) && c->content && mixed ) {
+			// text between the elements stays where it is: a child named "#text"
+			XmlNode **v = grow( n->children, n->nb_children, sizeof(*v) );
+			XmlNode *t;
+
+			if( !v || ++*nodes > MAX_NODES ) {
+				xml_free( n );
+				return NULL;
+			}
+			n->children = v;
+			t = calloc( 1, sizeof(*t) );
+			if( t ) {
+				t->parent = n;
+				t->name = strdup( "#text" );
+				t->text = strdup( (const char *)c->content );
+			}
+			if( !t || !t->name || !t->text ) {
+				xml_free( t );
+				xml_free( n );
+				return NULL;
+			}
+			n->children[n->nb_children++] = t;
 		} else if( (c->type == XML_TEXT_NODE || c->type == XML_CDATA_SECTION_NODE) && c->content ) {
 			if( append_text( n, c->content ) < 0 ) {
 				xml_free( n );
@@ -118,7 +140,7 @@ static XmlNode *convert( const xmlNode *src, XmlNode *parent, int depth, int *no
 	return n;
 }
 
-XmlNode *xml_parse( const char *text )
+static XmlNode *parse( const char *text, int mixed )
 {
 	// no network, no external subset, entities of a DOCTYPE are not substituted
 	const int options = XML_PARSE_NONET | XML_PARSE_NOWARNING | XML_PARSE_NOERROR;
@@ -134,9 +156,19 @@ XmlNode *xml_parse( const char *text )
 		return NULL;
 	root = xmlDocGetRootElement( doc );
 	if( root )
-		tree = convert( root, NULL, 0, &nodes );
+		tree = convert( root, NULL, 0, &nodes, mixed );
 	xmlFreeDoc( doc );
 	return tree;
+}
+
+XmlNode *xml_parse( const char *text )
+{
+	return parse( text, 0 );
+}
+
+XmlNode *xml_parse_mixed( const char *text )
+{
+	return parse( text, 1 );
 }
 
 void xml_free( XmlNode *n )

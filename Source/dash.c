@@ -33,6 +33,7 @@
 #include "hls_fetch.h"
 #include "xml_tree.h"
 #include "stream_manifest.h"
+#include <ctype.h>
 
 #define MAX_MPD_BYTES       (4 * 1024 * 1024)
 #define MAX_SEGMENTS        100000
@@ -709,13 +710,12 @@ bad:
 	return -1;
 }
 
-static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant, int cached )
+static HLS_MEDIA *generate_at( Dash *d, const XmlNode *mpd, int aset_index, int rep_index )
 {
 	Context c;
-	const VariantRef *ref = &d->refs[track][variant];
 	const XmlNode *period = xml_child_at( mpd, "Period", 0 );
-	const XmlNode *aset = xml_child_at( period, "AdaptationSet", ref->aset );
-	const XmlNode *rep = xml_child_at( aset, "Representation", ref->rep );
+	const XmlNode *aset = xml_child_at( period, "AdaptationSet", aset_index );
+	const XmlNode *rep = xml_child_at( aset, "Representation", rep_index );
 	HLS_MEDIA *m;
 	int cap = 0, ret = -1, i;
 	const char *type;
@@ -723,7 +723,6 @@ static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant,
 	char *base1 = NULL, *base2 = NULL, *base3 = NULL;
 	int64_t total_end = 0;
 
-	(void)cached;
 	if( !period || !aset || !rep )
 		return NULL;
 	memset( &c, 0, sizeof(c) );
@@ -800,6 +799,14 @@ static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant,
 	}
 	m->total_ms = total_end - m->segments[0].time_ms;
 	return m;
+}
+
+static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant, int cached )
+{
+	const VariantRef *ref = &d->refs[track][variant];
+
+	(void)cached;
+	return generate_at( d, mpd, ref->aset, ref->rep );
 }
 
 // ---------------------------------------------------------------- manifest
@@ -924,62 +931,135 @@ static int score_set( const XmlNode *as, int audio )
 	return family( codecs ) == 1 ? 3 : family( codecs ) == 2 ? 2 : -1;
 }
 
-// The text sets that are a single WebVTT file (a BaseURL, no segments): subtitles for the player
+// The extension of an address, without the query, lower case in ext
+static int url_ext( const char *url, char *ext, size_t size )
+{
+	const char *query = strpbrk( url, "?#" );
+	size_t len = query ? (size_t)(query - url) : strlen( url ), i;
+	const char *dot;
+
+	for( dot = url + len; dot > url && dot[-1] != '.' && dot[-1] != '/'; dot-- )
+		;
+	if( dot <= url || dot[-1] != '.' || (size_t)(url + len - dot) >= size )
+		return 0;
+	for( i = 0; dot + i < url + len; i++ )
+		ext[i] = tolower( (unsigned char)dot[i] );
+	ext[i] = 0;
+	return 1;
+}
+
+static int text_file_ext( const char *ext )
+{
+	return !strcmp( ext, "vtt" ) || !strcmp( ext, "ttml" ) || !strcmp( ext, "xml" ) || !strcmp( ext, "dfxp" );
+}
+
+// The text sets the player can show as subtitles: one file (WebVTT or TTML in a BaseURL), or segments (MP4
+// with wvtt or stpp samples, or TTML files) of a static presentation
 static void dash_text_sources( Dash *d, const XmlNode *period, STREAM_MANIFEST *sm )
 {
 	int i, n = xml_count( period, "AdaptationSet" );
 
 	for( i = 0; i < n && sm->nb_subs < 16; i++ ) {
 		const XmlNode *as = xml_child_at( period, "AdaptationSet", i ), *rep, *bu, *label;
-		const char *mime, *lang, *path;
-		char *base, *query;
-		int len, level;
+		const char *mime, *lang, *codecs;
+		char *base, ext[8];
+		int level, segmented, k;
 		const XmlNode *levels[4];
+		SUB_SOURCE sub;
 
 		rep = xml_child( as, "Representation" );
 		if( !rep )
 			continue;
 		mime = xml_attr( rep, "mimeType" ) ? xml_attr( rep, "mimeType" ) : xml_attr( as, "mimeType" );
-		if( strcmp( aset_type( as ), "text" ) && !(mime && !strncmp( mime, "text/", 5 )) )
+		codecs = rep_codecs( as, rep );
+		if( strcmp( aset_type( as ), "text" ) && !(mime && (!strncmp( mime, "text/", 5 ) || !strcmp( mime, "application/ttml+xml" ))) &&
+				!(codecs && (!strncmp( codecs, "wvtt", 4 ) || !strncmp( codecs, "stpp", 4 ))) )
 			continue;
-		if( xml_child( rep, "SegmentTemplate" ) || xml_child( as, "SegmentTemplate" ) || xml_child( rep, "SegmentList" ) ||
-				xml_child( rep, "SegmentBase" ) || !xml_child( rep, "BaseURL" ) )
+		if( protected_set( as ) )
 			continue;
-		levels[0] = d->root;
-		levels[1] = period;
-		levels[2] = as;
-		levels[3] = rep;
-		base = strdup( d->url );
-		for( level = 0; base && level < 4; level++ ) {
-			bu = xml_child( levels[level], "BaseURL" );
-			if( bu && bu->text ) {
-				char *r = hls_resolve_url( base, bu->text );
-				free( base );
-				base = r;
+		segmented = xml_child( rep, "SegmentTemplate" ) || xml_child( as, "SegmentTemplate" ) || xml_child( rep, "SegmentList" ) ||
+				xml_child( as, "SegmentList" );
+		if( !segmented && (xml_child( rep, "SegmentBase" ) || !xml_child( rep, "BaseURL" )) )
+			continue;
+		memset( &sub, 0, sizeof(sub) );
+		if( segmented ) {
+			HLS_MEDIA *m;
+			int ok = 1;
+
+			if( codecs && strncmp( codecs, "wvtt", 4 ) && strncmp( codecs, "stpp", 4 ) )
+				continue;
+			m = generate_at( d, d->root, i, 0 );
+			if( !m )
+				continue;
+			// only the segments of a presentation that is complete, each a whole file
+			if( !m->ended || m->nb_segments <= 0 || m->nb_segments > 4000 || m->nb_maps > 1 )
+				ok = 0;
+			for( k = 0; ok && k < m->nb_segments; k++ )
+				ok = m->segments[k].file.url && m->segments[k].file.offset < 0 && m->segments[k].map <= 0;
+			if( ok && m->nb_maps == 1 )
+				ok = m->maps[0].url && m->maps[0].offset < 0;
+			if( ok ) {
+				sub.segments = calloc( m->nb_segments, sizeof(*sub.segments) );
+				ok = sub.segments != NULL;
 			}
-		}
-		if( !base )
-			continue;
-		path = base;
-		query = strpbrk( base, "?#" );
-		len = query ? (int)(query - base) : (int)strlen( path );
-		if( len < 4 || strncasecmp( base + len - 4, ".vtt", 4 ) ) {
-			free( base );
-			continue;
+			if( ok ) {
+				sub.init = m->nb_maps ? strdup( m->maps[0].url ) : NULL;
+				for( k = 0; k < m->nb_segments; k++ ) {
+					sub.segments[k] = strdup( m->segments[k].file.url );
+					if( !sub.segments[k] ) {
+						ok = 0;
+						break;
+					}
+					sub.nb_segments = k + 1;
+				}
+			}
+			hls_media_free( m );
+			if( !ok || !sub.nb_segments ) {
+				for( k = 0; k < sub.nb_segments; k++ )
+					free( sub.segments[k] );
+				free( sub.segments );
+				free( sub.init );
+				continue;
+			}
+			sub.url = strdup( sub.segments[0] );
+		} else {
+			levels[0] = d->root;
+			levels[1] = period;
+			levels[2] = as;
+			levels[3] = rep;
+			base = strdup( d->url );
+			for( level = 0; base && level < 4; level++ ) {
+				bu = xml_child( levels[level], "BaseURL" );
+				if( bu && bu->text ) {
+					char *r = hls_resolve_url( base, bu->text );
+					free( base );
+					base = r;
+				}
+			}
+			if( !base )
+				continue;
+			if( !url_ext( base, ext, sizeof(ext) ) || !text_file_ext( ext ) ) {
+				free( base );
+				continue;
+			}
+			sub.url = base;
 		}
 		{
 			SUB_SOURCE *grown = realloc( sm->subs, (sm->nb_subs + 1) * sizeof(*grown) );
-			if( !grown ) {
-				free( base );
+			if( !grown || !sub.url ) {
+				free( sub.url );
+				for( k = 0; k < sub.nb_segments; k++ )
+					free( sub.segments[k] );
+				free( sub.segments );
+				free( sub.init );
 				break;
 			}
 			sm->subs = grown;
 			lang = xml_attr( as, "lang" );
 			label = xml_child( as, "Label" );
-			sm->subs[sm->nb_subs].url = base;
-			sm->subs[sm->nb_subs].language = lang ? strdup( lang ) : NULL;
-			sm->subs[sm->nb_subs].title = label && label->text ? strdup( label->text ) : NULL;
-			sm->nb_subs++;
+			sub.language = lang ? strdup( lang ) : NULL;
+			sub.title = label && label->text ? strdup( label->text ) : NULL;
+			sm->subs[sm->nb_subs++] = sub;
 		}
 	}
 }

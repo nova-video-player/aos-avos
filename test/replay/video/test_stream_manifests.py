@@ -56,6 +56,21 @@ MPD_LANGS = MPD_TIMELINE.replace('</Period>', ''' <AdaptationSet contentType="au
  </AdaptationSet>
 </Period>''')
 
+MPD_TEXT = MPD_TIMELINE.replace('</Period>', ''' <AdaptationSet contentType="text" lang="fr" mimeType="application/mp4"><Label>Francais</Label>
+  <Representation id="t1" bandwidth="1000" codecs="stpp.ttml.im1t">
+   <SegmentTemplate timescale="1000" duration="4000" initialization="it1.mp4" media="t1-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+ <AdaptationSet contentType="text" lang="de" mimeType="application/mp4">
+  <Representation id="t2" bandwidth="1000" codecs="wvtt">
+   <SegmentTemplate timescale="1000" duration="60000" initialization="it2.mp4" media="t2-$Number$.m4s"/>
+  </Representation>
+ </AdaptationSet>
+ <AdaptationSet contentType="text" lang="it" mimeType="application/ttml+xml"><Representation id="t3" bandwidth="1000"><BaseURL>it.ttml</BaseURL></Representation></AdaptationSet>
+ <AdaptationSet contentType="text" lang="es" mimeType="text/vtt"><Representation id="t4" bandwidth="1000"><BaseURL>es.vtt?x=1</BaseURL></Representation></AdaptationSet>
+ <AdaptationSet contentType="text" lang="pt" mimeType="application/mp4"><Representation id="t5" bandwidth="1000" codecs="cea608"><BaseURL>pt.mp4</BaseURL></Representation></AdaptationSet>
+</Period>''')
+
 MPD_ENCRYPTED = MPD_TIMELINE.replace('<Representation id="hi"', '<ContentProtection schemeIdUri="urn:x"/><Representation id="hi"', 1) \
     .replace('<AdaptationSet contentType="video" segmentAlignment="true">', '<AdaptationSet contentType="video"><ContentProtection schemeIdUri="urn:x"/>', 1)
 
@@ -87,6 +102,9 @@ static int never( void *o ) { (void)o; return 0; }
 static void dump( STREAM_MANIFEST *m )
 {
 	int t, v, s;
+	for( int i = 0; i < m->nb_subs; i++ )
+		printf("sub %d lang %s init %s segments %d first %s url %s\n", i, m->subs[i].language ? m->subs[i].language : "-", m->subs[i].init ? m->subs[i].init : "-", m->subs[i].nb_segments,
+				m->subs[i].nb_segments ? m->subs[i].segments[0] : "-", m->subs[i].url);
 	printf("live %d audio_language %s title %s\n", m->live, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
 	for( t = 0; t < MANIFEST_TRACKS; t++ ) {
 		if( !m->tracks[t] ) { printf("track %d none\n", t); continue; }
@@ -191,7 +209,7 @@ class StreamManifestTest(unittest.TestCase):
                         str(s / 'xml_tree.c'), str(s / 'stream_manifest.c'), str(s / 'dash.c'), str(s / 'smooth.c'),
                         str(s / 'hls_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
-        Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS,
+        Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS, '/text.mpd': MPD_TEXT,
                          '/v.ism/Manifest': ISM,
                          '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
                          '/live.mpd': live_mpd('', ''),
@@ -243,6 +261,16 @@ class StreamManifestTest(unittest.TestCase):
         self.assertIn('track 1 variant 0 bw 64000', out)
         # an unknown track number falls back to the first
         self.assertIn('audio_language en', self.run_exe('dash', '/langs.mpd', audio_track=9))
+
+    def test_dash_text_sets(self):
+        out = self.run_exe('dash', '/text.mpd')
+        base = f'http://127.0.0.1:{self.port}/media'
+        # segments with an initialization section, files, and no CEA captions in an MP4 file
+        self.assertRegex(out, r'sub 0 lang fr init %s/it1.mp4 segments \d+ first %s/t1-1.m4s' % (base, base))
+        self.assertRegex(out, r'sub 1 lang de init %s/it2.mp4 segments \d+ first %s/t2-1.m4s' % (base, base))
+        self.assertIn('sub 2 lang it init - segments 0 first - url %s/it.ttml' % base, out)
+        self.assertIn('sub 3 lang es init - segments 0 first - url %s/es.vtt?x=1' % base, out)
+        self.assertNotIn('sub 4', out)
 
     def test_dash_not_played(self):
         self.assertIn('not played: encrypted', self.run_exe('dash', '/enc.mpd'))

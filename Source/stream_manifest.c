@@ -59,12 +59,16 @@ void stream_manifest_free( STREAM_MANIFEST *m )
 
 void sub_sources_free( SUB_SOURCE *subs, int nb )
 {
-	int i;
+	int i, j;
 
 	for( i = 0; i < nb; i++ ) {
 		free( subs[i].url );
 		free( subs[i].language );
 		free( subs[i].title );
+		free( subs[i].init );
+		for( j = 0; j < subs[i].nb_segments; j++ )
+			free( subs[i].segments[j] );
+		free( subs[i].segments );
 	}
 	free( subs );
 }

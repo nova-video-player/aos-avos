@@ -151,7 +151,7 @@ CSRC_STREAM_PARSER = \
 	hls_fetch.c \
 	hls_params.c \
 	hls_playlist.c \
-	hls_stream.c hls_manifest.c sub_tracks.c \
+	hls_stream.c hls_manifest.c sub_tracks.c sub_text.c sub_mp4.c \
 	xml_tree.c \
 	smooth.c \
 	stream_manifest.c \

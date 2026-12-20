@@ -24,6 +24,7 @@
 
 #include "hls_fetch.h"
 #include "hls_playlist.h"
+#include "sub_text.h"
 #include "sub_tracks.h"
 
 #define MAX_FILE_BYTES   (8 * 1024 * 1024)
@@ -52,6 +53,9 @@ struct SUB_TRACK {
 
 	char          **segments;     // addresses, read by the workers
 	int             nb_segments, next_segment;
+	int             xml_absolute; // the times of TTML are on the timeline of the stream
+	uint8_t        *init;         // initialization section of MP4 segments
+	size_t          init_size;
 };
 
 static int track_interrupt( void *o )
@@ -146,7 +150,7 @@ static int vtt_parse( SUB_TRACK *t, const char *text, int first_only_count )
 	int64_t shift = 0;
 	int absolute = 0, count = 0;
 	size_t cap = 0, len;
-	char *payload = NULL;
+	char *payload = NULL, *settings = NULL;
 
 	(void)first_only_count;
 	if( !strncmp( p, "\xEF\xBB\xBF", 3 ) )
@@ -233,6 +237,9 @@ static int vtt_parse( SUB_TRACK *t, const char *text, int first_only_count )
 				p = end;
 				continue;
 			}
+			// what follows the second time on the line: the cue settings
+			free( settings );
+			settings = strndup( q, end - q );
 		}
 		// the text goes on to the empty line
 		p = end;
@@ -253,6 +260,7 @@ static int vtt_parse( SUB_TRACK *t, const char *text, int first_only_count )
 				n = realloc( payload, cap );
 				if( !n ) {
 					free( payload );
+					free( settings );
 					return count;
 				}
 				payload = n;
@@ -265,19 +273,65 @@ static int vtt_parse( SUB_TRACK *t, const char *text, int first_only_count )
 			p = e + 1;
 		}
 		if( len && stop > start ) {
+			char *ass;
+
 			payload[len] = 0;
-			add_cue( t, start + shift, (int)(stop - start), absolute, payload );
-			count++;
+			ass = sub_vtt_cue_to_ass( payload, settings );
+			if( ass && *ass ) {
+				add_cue( t, start + shift, (int)(stop - start), absolute, ass );
+				count++;
+			}
+			free( ass );
 		}
 	}
 	free( payload );
+	free( settings );
 	return count;
 }
 
-static char *get_text( SUB_TRACK *t, const char *url, char **final_url )
+static char *get_text( SUB_TRACK *t, const char *url, char **final_url, size_t *size )
 {
-	size_t size;
-	return (char *)hls_http_get( t->http, track_interrupt, t, url, -1, -1, MAX_FILE_BYTES, &size, final_url );
+	size_t n;
+	char *text = (char *)hls_http_get( t->http, track_interrupt, t, url, -1, -1, MAX_FILE_BYTES, &n, final_url );
+
+	if( size )
+		*size = n;
+	return text;
+}
+
+typedef struct {
+	SUB_TRACK *t;
+	int        absolute;
+} CueSink;
+
+static void cue_sink( void *ctx, int64_t start, int64_t end, const char *text )
+{
+	CueSink *k = ctx;
+
+	if( end > start )
+		add_cue( k->t, start, (int)(end - start), k->absolute, text );
+}
+
+// WebVTT, TTML or an MP4 with text samples, as the bytes say
+static void blob_parse( SUB_TRACK *t, const char *data, size_t size )
+{
+	const char *p = data;
+	CueSink k = { t, 0 };
+
+	if( sub_is_mp4( (const uint8_t *)data, size ) ) {
+		k.absolute = 1;
+		sub_mp4_text_parse( t->init, t->init_size, (const uint8_t *)data, size, cue_sink, &k );
+		return;
+	}
+	if( !strncmp( p, "\xEF\xBB\xBF", 3 ) )
+		p += 3;
+	p += strspn( p, " \t\r\n" );
+	if( !strncmp( p, "WEBVTT", 6 ) ) {
+		vtt_parse( t, data, 0 );
+	} else if( *p == '<' ) {
+		k.absolute = t->xml_absolute;
+		sub_ttml_parse( data, cue_sink, &k );
+	}
 }
 
 static void *worker( void *arg )
@@ -286,6 +340,7 @@ static void *worker( void *arg )
 
 	for( ;; ) {
 		int i;
+		size_t size;
 		char *text;
 
 		pthread_mutex_lock( &t->mutex );
@@ -293,13 +348,28 @@ static void *worker( void *arg )
 		pthread_mutex_unlock( &t->mutex );
 		if( i < 0 || t->stop )
 			break;
-		text = get_text( t, t->segments[i], NULL );
+		text = get_text( t, t->segments[i], NULL, &size );
 		if( text ) {
-			vtt_parse( t, text, 0 );
+			blob_parse( t, text, size );
 			av_free( text );
 		}
 	}
 	return NULL;
+}
+
+// Reads t->segments with a few threads. Returns whether any cue came.
+static int run_workers( SUB_TRACK *t )
+{
+	pthread_t thread[WORKERS];
+	int i, started = 0;
+
+	for( i = 0; i < WORKERS && i < t->nb_segments; i++ ) {
+		if( pthread_create( &thread[started], NULL, worker, t ) == 0 )
+			started++;
+	}
+	for( i = 0; i < started; i++ )
+		pthread_join( thread[i], NULL );
+	return started > 0 && t->nb > 0;
 }
 
 static void track_free( SUB_TRACK *t )
@@ -309,6 +379,7 @@ static void track_free( SUB_TRACK *t )
 	for( i = 0; i < t->nb_segments; i++ )
 		free( t->segments[i] );
 	free( t->segments );
+	av_free( t->init );
 	for( i = 0; i < t->nb; i++ )
 		free( t->cues[i].text );
 	free( t->cues );
@@ -323,11 +394,34 @@ static void put_time( FILE *f, int64_t ms )
 	fprintf( f, "%02d:%02d:%02d.%03d", (int)(ms / 3600000), (int)(ms / 60000 % 60), (int)(ms / 1000 % 60), (int)(ms % 1000) );
 }
 
+// The address in the EXT-X-MAP line of a playlist, resolved; NULL when there is none
+static char *playlist_map( const char *text, const char *base )
+{
+	const char *m = strstr( text, "#EXT-X-MAP:" ), *u;
+	const char *line_end;
+	char *rel, *url;
+	size_t l;
+
+	if( !m )
+		return NULL;
+	line_end = strchr( m, '\n' );
+	u = strstr( m, "URI=\"" );
+	if( !u || (line_end && u > line_end) )
+		return NULL;
+	u += 5;
+	l = strcspn( u, "\"\r\n" );
+	rel = strndup( u, l );
+	url = rel ? hls_resolve_url( base, rel ) : NULL;
+	free( rel );
+	return url;
+}
+
 int sub_source_write( const SUB_SOURCE *source, const AVDictionary *http, int (*interrupt)( void * ), void *opaque,
 		int64_t media_start_ms, const char *path )
 {
 	SUB_TRACK *t = calloc( 1, sizeof(*t) );
-	char *text, *final_url = NULL;
+	char *text = NULL, *final_url = NULL;
+	size_t size = 0;
 	int i, ok = 0;
 	FILE *f;
 
@@ -337,16 +431,39 @@ int sub_source_write( const SUB_SOURCE *source, const AVDictionary *http, int (*
 	t->interrupt = interrupt;
 	t->opaque = opaque;
 	pthread_mutex_init( &t->mutex, NULL );
-	text = get_text( t, source->url, &final_url );
+	if( source->nb_segments > 0 ) {
+		// the segments of a DASH text set, in MP4 or TTML
+		t->segments = calloc( source->nb_segments, sizeof(*t->segments) );
+		if( !t->segments )
+			goto done;
+		for( i = 0; i < source->nb_segments; i++ ) {
+			t->segments[i] = strdup( source->segments[i] );
+			if( !t->segments[i] )
+				goto done;
+			t->nb_segments = i + 1;
+		}
+		t->xml_absolute = 1;
+		if( source->init )
+			t->init = (uint8_t *)get_text( t, source->init, NULL, &t->init_size );
+		ok = run_workers( t );
+		goto done;
+	}
+	text = get_text( t, source->url, &final_url, &size );
 	if( !text )
 		goto done;
 	if( !strncmp( text, "#EXTM3U", 7 ) ) {
 		// the segments of an on demand playlist, read by a few threads
 		const char *p = text;
+		char *map;
 		int n = 0;
 
 		if( !strstr( text, "#EXT-X-ENDLIST" ) )
 			goto done_text;
+		map = playlist_map( text, final_url ? final_url : source->url );
+		if( map ) {
+			t->init = (uint8_t *)get_text( t, map, NULL, &t->init_size );
+			free( map );
+		}
 		while( *p ) {
 			const char *e = strchr( p, '\n' );
 			size_t l = e ? (size_t)(e - p) : strlen( p );
@@ -372,20 +489,11 @@ int sub_source_write( const SUB_SOURCE *source, const AVDictionary *http, int (*
 			p = e + 1;
 		}
 		t->nb_segments = n;
-		if( n > 0 ) {
-			pthread_t thread[WORKERS];
-			int started = 0;
-
-			for( i = 0; i < WORKERS && i < n; i++ ) {
-				if( pthread_create( &thread[started], NULL, worker, t ) == 0 )
-					started++;
-			}
-			for( i = 0; i < started; i++ )
-				pthread_join( thread[i], NULL );
-			ok = started > 0 && t->nb > 0;
-		}
+		if( n > 0 )
+			ok = run_workers( t );
 	} else {
-		ok = vtt_parse( t, text, 0 ) > 0;
+		blob_parse( t, text, size );
+		ok = t->nb > 0;
 	}
 done_text:
 	av_free( text );
@@ -404,6 +512,7 @@ done:
 	fprintf( f, "WEBVTT\n\n" );
 	for( i = 0; i < t->nb; i++ ) {
 		const SUB_CUE *c = &t->cues[i];
+		const char *p;
 		int64_t start = c->absolute ? c->start_ms - media_start_ms : c->start_ms;
 
 		if( start + c->dur_ms <= 0 )
@@ -411,7 +520,14 @@ done:
 		put_time( f, start );
 		fputs( " --> ", f );
 		put_time( f, start + c->dur_ms );
-		fprintf( f, "\n%s\n\n", c->text );
+		fputc( '\n', f );
+		// no empty line inside a cue, it would end it
+		for( p = c->text; *p; p++ ) {
+			if( *p == '\n' && (p[1] == '\n' || p == c->text || !p[1]) )
+				continue;
+			fputc( *p, f );
+		}
+		fputs( "\n\n", f );
 	}
 	ok = !ferror( f );
 	ok = fclose( f ) == 0 && ok;

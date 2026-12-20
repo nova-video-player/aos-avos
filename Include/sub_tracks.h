@@ -28,11 +28,17 @@ typedef struct {
 	char *url;
 	char *language;    // may be NULL
 	char *title;       // may be NULL
+	// the segments of a set that is not a file or a playlist (DASH): the initialization section, may be NULL,
+	// and the segments, MP4 with wvtt or stpp samples or TTML
+	char  *init;
+	char **segments;
+	int    nb_segments;
 } SUB_SOURCE;
 
-// Reads a subtitle track (a WebVTT file, or the segments of an on demand playlist, which are read by
-// a few threads) and writes it as one WebVTT file at path, with times from the start of the media like
-// a subtitle file next to a video. media_start_ms is where the media starts on the timeline of the
+// Reads a subtitle track (a WebVTT or TTML file, the segments of an on demand playlist or the segments of
+// a DASH text set, which are read by a few threads) and writes it as one WebVTT file at path, with times from the start of the media like
+// a subtitle file next to a video. The text of the cues has the styling and the place on the screen as
+// ASS override blocks ({\b1}, {\c&HBBGGRR&}, {\an8}), see sub_text.h. media_start_ms is where the media starts on the timeline of the
 // stream: an HLS segment can say with X-TIMESTAMP-MAP which time of the stream its cues are at.
 // Returns 0, or -1 when there is nothing to write (not WebVTT, a live playlist, a failed download).
 int sub_source_write( const SUB_SOURCE *source, const AVDictionary *http, int (*interrupt)( void * ), void *opaque,

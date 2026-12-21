@@ -40,6 +40,12 @@ void hls_stream_close_input( HLS_STREAM *s, AVFormatContext **fmt );
 int         hls_stream_subtitles( const HLS_STREAM *s, const char **languages, int max );
 int         hls_stream_write_subtitle( HLS_STREAM *s, int index, int64_t media_start_ms, const char *path );
 
+// What the stream offers besides what it plays: the qualities, the best first (see hls_fetch_qualities()), and the
+// audio in other languages in the order HLS_FETCH_PARAMS.audio_track counts them from 1. The texts are valid until
+// the stream is closed. Both return how many were put in the arrays.
+int         hls_stream_qualities( const HLS_STREAM *s, HLS_QUALITY *out, int max );
+int         hls_stream_audio_choices( const HLS_STREAM *s, const char **languages, const char **names, int max );
+
 int     hls_stream_read( HLS_STREAM *s, AVPacket *packet );
 int     hls_stream_seek( HLS_STREAM *s, int64_t ts_us );
 int64_t hls_stream_duration_ms( const HLS_STREAM *s );

@@ -61,6 +61,8 @@ typedef struct {
 	int                audio_track;       // chosen by the user, counted from 1, 0 for the first
 	char              *audio_language;
 	char              *audio_title;
+	STREAM_AUDIO_CHOICE choices[MAX_AUDIO_LANGS];   // the languages, as audio_track counts them
+	int                nb_choices;
 	VariantRef        *refs[MANIFEST_TRACKS];
 	int                nb_refs[MANIFEST_TRACKS];
 	// the sidx of a representation does not change, keep it
@@ -859,6 +861,10 @@ static void dash_destroy( STREAM_MANIFEST *sm )
 	xml_free( d->root );
 	free( d->audio_language );
 	free( d->audio_title );
+	for( int k = 0; k < d->nb_choices; k++ ) {
+		free( d->choices[k].language );
+		free( d->choices[k].name );
+	}
 	free( d->url );
 	pthread_mutex_destroy( &d->mutex );
 	free( d );
@@ -1114,6 +1120,22 @@ static int build_track( Dash *d, const XmlNode *period, int audio, int track, HL
 		const char *lang;
 		const XmlNode *label;
 
+		int k;
+
+		for( k = 0; k < d->nb_choices; k++ ) {
+			free( d->choices[k].language );
+			free( d->choices[k].name );
+		}
+		memset( d->choices, 0, sizeof(d->choices) );
+		for( k = 0; k < nb_slots; k++ ) {
+			const XmlNode *slot = xml_child_at( period, "AdaptationSet", slot_set[k] );
+			const char *slot_language = xml_attr( slot, "lang" );
+			const XmlNode *slot_label = xml_child( slot, "Label" );
+
+			d->choices[k].language = slot_language ? strdup( slot_language ) : NULL;
+			d->choices[k].name = slot_label && slot_label->text ? strdup( slot_label->text ) : NULL;
+		}
+		d->nb_choices = nb_slots;
 		best = slot_set[pick];
 		as = xml_child_at( period, "AdaptationSet", best );
 		lang = xml_attr( as, "lang" );
@@ -1233,6 +1255,13 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 	dash_text_sources( d, period, sm );
 	sm->audio_language = d->audio_language ? strdup( d->audio_language ) : NULL;
 	sm->audio_title = d->audio_title ? strdup( d->audio_title ) : NULL;
+	// the choices go to the manifest, which frees them
+	sm->audio_choices = calloc( d->nb_choices ? d->nb_choices : 1, sizeof(*sm->audio_choices) );
+	if( sm->audio_choices ) {
+		memcpy( sm->audio_choices, d->choices, d->nb_choices * sizeof(*sm->audio_choices) );
+		sm->nb_audio_choices = d->nb_choices;
+		d->nb_choices = 0;
+	}
 	return sm;
 fail:
 	if( why_not )

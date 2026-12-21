@@ -98,6 +98,9 @@ int hls_fetch_seek( HLS_FETCH *fetch, int64_t ts_us );
 int64_t hls_fetch_duration_ms( const HLS_FETCH *fetch );   // 0 for live streams
 int     hls_fetch_is_live( const HLS_FETCH *fetch );
 
+// The qualities the stream offers that can be played, see hls_master_qualities(). 0 for an audio track.
+int     hls_fetch_qualities( const HLS_FETCH *fetch, HLS_QUALITY *out, int max );
+
 // Number of quality changes so far, and the height and bandwidth of the quality being read.
 int     hls_fetch_switches( const HLS_FETCH *fetch );
 void    hls_fetch_quality( const HLS_FETCH *fetch, int *height, int64_t *bandwidth );

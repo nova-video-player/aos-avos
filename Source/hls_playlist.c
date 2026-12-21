@@ -594,3 +594,51 @@ void hls_media_free( HLS_MEDIA *m )
 	free( m->maps );
 	free( m );
 }
+
+int hls_codec_family( const char *codecs )
+{
+	if( !codecs )
+		return 0;
+	if( strstr( codecs, "avc1" ) || strstr( codecs, "avc3" ) )
+		return 1;
+	if( strstr( codecs, "hvc1" ) || strstr( codecs, "hev1" ) )
+		return 2;
+	return -1;
+}
+
+static int by_quality( const void *a, const void *b )
+{
+	const HLS_QUALITY *x = a, *y = b;
+
+	if( x->height != y->height )
+		return x->height < y->height ? 1 : -1;
+	return x->bandwidth < y->bandwidth ? 1 : x->bandwidth > y->bandwidth ? -1 : 0;
+}
+
+int hls_master_qualities( const HLS_MASTER *m, HLS_QUALITY *out, int max )
+{
+	int64_t rates[256];
+	int i, k, n = 0;
+
+	// the variants the fetcher keeps as qualities: one per rate (AVERAGE-BANDWIDTH when there is one)
+	for( i = 0; i < m->nb_variants && n < max && n < 256; i++ ) {
+		const HLS_VARIANT *v = &m->variants[i];
+		int64_t rate = v->average ? v->average : v->bandwidth;
+		int family = hls_codec_family( v->codecs ), dup = 0;
+
+		if( family < 0 || !v->bandwidth )
+			continue;
+		for( k = 0; k < n; k++ )
+			dup |= rates[k] == rate;
+		if( dup )
+			continue;
+		rates[n] = rate;
+		out[n].width = v->width;
+		out[n].height = v->height;
+		out[n].bandwidth = v->bandwidth;
+		out[n].codec = family;
+		n++;
+	}
+	qsort( out, n, sizeof(*out), by_quality );
+	return n;
+}

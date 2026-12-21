@@ -309,6 +309,22 @@ fail:
 	return ret;
 }
 
+int hls_stream_qualities( const HLS_STREAM *s, HLS_QUALITY *out, int max )
+{
+	return s->v ? hls_fetch_qualities( s->v, out, max ) : 0;
+}
+
+int hls_stream_audio_choices( const HLS_STREAM *s, const char **languages, const char **names, int max )
+{
+	int i, n = s->manifest ? s->manifest->nb_audio_choices : 0;
+
+	for( i = 0; i < n && i < max; i++ ) {
+		languages[i] = s->manifest->audio_choices[i].language;
+		names[i] = s->manifest->audio_choices[i].name;
+	}
+	return i;
+}
+
 int hls_stream_subtitles( const HLS_STREAM *s, const char **languages, int max )
 {
 	int i;

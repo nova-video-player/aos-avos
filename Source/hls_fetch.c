@@ -331,17 +331,6 @@ static int rung_by_height( const HLS_FETCH *f, int *bw_order, int n, int height 
 	return best;
 }
 
-static int codec_family( const char *codecs )
-{
-	if( !codecs )
-		return 0;
-	if( strstr( codecs, "avc1" ) || strstr( codecs, "avc3" ) )
-		return 1;
-	if( strstr( codecs, "hvc1" ) || strstr( codecs, "hev1" ) )
-		return 2;
-	return -1;
-}
-
 static int by_bandwidth( const void *a, const void *b )
 {
 	const Rung *x = a, *y = b;
@@ -452,7 +441,7 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 		return AVERROR(ENOMEM );
 	for( i = 0; i < m->nb_variants; i++ ) {
 		HLS_VARIANT *v = &m->variants[i];
-		int fam = f->audio ? 0 : codec_family( v->codecs );
+		int fam = f->audio ? 0 : hls_codec_family( v->codecs );
 		int dup = 0, k;
 		if( fam < 0 || !v->bandwidth )
 			continue;
@@ -480,7 +469,7 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 		// the user chose a quality: exactly that one or the best one below it
 		start = 0;
 		for( i = 0; i < n; i++ ) {
-			if( rungs[i].bandwidth <= f->params.fixed_bandwidth )
+			if( rungs[i].variant->bandwidth <= f->params.fixed_bandwidth )
 				start = i;
 		}
 	} else
@@ -488,10 +477,10 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 	if( start < 0 )
 		start = 0;
 	start_height = rungs[start].height;
-	family = f->audio ? 0 : codec_family( rungs[start].variant->codecs );
+	family = f->audio ? 0 : hls_codec_family( rungs[start].variant->codecs );
 	// the ladder is what the decoder opened for the start quality can follow
 	for( i = 0; i < n; i++ ) {
-		if( f->audio || f->params.fixed_bandwidth > 0 ? i != start : (family && codec_family( rungs[i].variant->codecs ) != family) ||
+		if( f->audio || f->params.fixed_bandwidth > 0 ? i != start : (family && hls_codec_family( rungs[i].variant->codecs ) != family) ||
 				(start_height && rungs[i].height > start_height) || i > start )
 			rungs[i].unusable = 1;
 	}
@@ -1909,6 +1898,11 @@ int hls_fetch_is_live( const HLS_FETCH *f )
 int hls_fetch_switches( const HLS_FETCH *f )
 {
 	return f->switches;
+}
+
+int hls_fetch_qualities( const HLS_FETCH *f, HLS_QUALITY *out, int max )
+{
+	return f->audio ? 0 : hls_master_qualities( f->master, out, max );
 }
 
 void hls_fetch_quality( const HLS_FETCH *f, int *height, int64_t *bandwidth )

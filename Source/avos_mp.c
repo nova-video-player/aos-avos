@@ -378,6 +378,25 @@ int avos_mp_fillmetadata(avos_mp_t *mp, int type, uint64_t size, ID3_TAG *id3_ta
 		ADD_INT(AVOS_MP_METADATA_CURRENT_SUBTITLE_TRACK, current_subitle);
 	}
 
+	if (type == TYPE_VID && av && av->variants > 0) {
+		ADD_INT(AVOS_MP_METADATA_NB_STREAM_VARIANT, av->variants);
+		for (i = 0; i < av->variants && i < STREAM_VARIANT_MAX; ++i) {
+			gap_key = AVOS_MP_METADATA_STREAM_VARIANT + i * AVOS_MP_METADATA_STREAM_VARIANT_MAX;
+			ADD_INT(gap_key + AVOS_MP_METADATA_STREAM_VARIANT_WIDTH, av->variant[i].width);
+			ADD_INT(gap_key + AVOS_MP_METADATA_STREAM_VARIANT_HEIGHT, av->variant[i].height);
+			ADD_INT(gap_key + AVOS_MP_METADATA_STREAM_VARIANT_BANDWIDTH, av->variant[i].bandwidth);
+			ADD_INT(gap_key + AVOS_MP_METADATA_STREAM_VARIANT_CODEC, av->variant[i].codec);
+		}
+	}
+	if (type == TYPE_VID && av && av->audio_alts > 0) {
+		ADD_INT(AVOS_MP_METADATA_NB_AUDIO_ALTERNATIVE, av->audio_alts);
+		for (i = 0; i < av->audio_alts && i < STREAM_AUDIO_ALT_MAX; ++i) {
+			gap_key = AVOS_MP_METADATA_AUDIO_ALTERNATIVE + i * AVOS_MP_METADATA_AUDIO_ALTERNATIVE_MAX;
+			ADD_STR(gap_key + AVOS_MP_METADATA_AUDIO_ALTERNATIVE_LANGUAGE, av->audio_alt[i].language);
+			ADD_STR(gap_key + AVOS_MP_METADATA_AUDIO_ALTERNATIVE_NAME, av->audio_alt[i].name);
+		}
+	}
+
 quit:
 	changed = avos_metadata_write_end(buffer);
 	pthread_mutex_unlock(&mp->metadata_mtx);

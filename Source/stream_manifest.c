@@ -55,6 +55,11 @@ void stream_manifest_free( STREAM_MANIFEST *m )
 	sub_sources_free( m->subs, m->nb_subs );
 	free( m->audio_language );
 	free( m->audio_title );
+	for( i = 0; i < m->nb_audio_choices; i++ ) {
+		free( m->audio_choices[i].language );
+		free( m->audio_choices[i].name );
+	}
+	free( m->audio_choices );
 	free( m );
 }
 
@@ -223,6 +228,16 @@ STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *i
 	video = audio = NULL;
 	sm->audio_language = r->language ? strdup( r->language ) : NULL;
 	sm->audio_title = r->name ? strdup( r->name ) : NULL;
+	sm->audio_choices = calloc( n, sizeof(*sm->audio_choices) );
+	if( sm->audio_choices ) {
+		for( i = 0; i < n; i++ ) {
+			const HLS_RENDITION *c = &master->audio[list[i]];
+
+			sm->audio_choices[i].language = c->language ? strdup( c->language ) : NULL;
+			sm->audio_choices[i].name = c->name ? strdup( c->name ) : NULL;
+		}
+		sm->nb_audio_choices = n;
+	}
 	// The video and the audio of a live stream would have to start together: the playlists are not
 	// numbered on one timeline, so those stay with FFmpeg's demuxer.
 	probe = hls_load( sm, MANIFEST_VIDEO, 0, 0 );

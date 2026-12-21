@@ -26,6 +26,12 @@
 //	Streaming) are given to the segment fetcher as tracks of qualities. A manifest has at most one
 //	video and one audio track, each being the HLS_MASTER / HLS_MEDIA the fetcher already plays.
 
+// An audio track the manifest offers in another language: what the user can choose with audio_track
+typedef struct {
+	char *language;               // may be NULL
+	char *name;                   // may be NULL
+} STREAM_AUDIO_CHOICE;
+
 enum { MANIFEST_VIDEO = 0, MANIFEST_AUDIO = 1, MANIFEST_TRACKS = 2 };
 
 typedef struct STREAM_MANIFEST STREAM_MANIFEST;
@@ -35,6 +41,8 @@ struct STREAM_MANIFEST {
 	int         live;
 	char       *audio_language;   // of the audio track, may be NULL
 	char       *audio_title;
+	STREAM_AUDIO_CHOICE *audio_choices;   // all of them, in the order audio_track counts them
+	int         nb_audio_choices;
 	SUB_SOURCE *subs;             // subtitle files the manifest lists, nb_subs of them
 	int         nb_subs;
 	// The segments of a quality of a track, a new object. force: reload a live manifest

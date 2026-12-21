@@ -113,6 +113,20 @@ typedef struct {
 	HLS_RENDITION *subtitles;
 } HLS_MASTER;
 
+// A quality the segment fetcher can play, as the app is told of it
+typedef struct {
+	int     width, height;      // 0 when the playlist does not tell
+	int64_t bandwidth;          // BANDWIDTH, what HLS_FETCH_PARAMS.fixed_bandwidth is compared with
+	int     codec;              // 1 H.264, 2 HEVC, 0 unknown
+} HLS_QUALITY;
+
+// 1 H.264 (avc1, avc3), 2 HEVC (hvc1, hev1), 0 when the list tells nothing, -1 for what the fetcher does not play
+int hls_codec_family( const char *codecs );
+
+// The playable variants of a master, the best first (height, then bandwidth), those the fetcher takes as one
+// quality (the same bandwidth) once. Returns how many were put in out.
+int hls_master_qualities( const HLS_MASTER *master, HLS_QUALITY *out, int max );
+
 // Returns 0 when the text is a master playlist, 1 when it is a media playlist, <0 on error.
 int  hls_playlist_kind( const char *text );
 

@@ -105,6 +105,8 @@ static void dump( STREAM_MANIFEST *m )
 	for( int i = 0; i < m->nb_subs; i++ )
 		printf("sub %d lang %s init %s segments %d first %s url %s\n", i, m->subs[i].language ? m->subs[i].language : "-", m->subs[i].init ? m->subs[i].init : "-", m->subs[i].nb_segments,
 				m->subs[i].nb_segments ? m->subs[i].segments[0] : "-", m->subs[i].url);
+	for( int i = 0; i < m->nb_audio_choices; i++ )
+		printf("choice %d %s %s\n", i + 1, m->audio_choices[i].language ? m->audio_choices[i].language : "-", m->audio_choices[i].name ? m->audio_choices[i].name : "-");
 	printf("live %d audio_language %s title %s\n", m->live, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
 	for( t = 0; t < MANIFEST_TRACKS; t++ ) {
 		if( !m->tracks[t] ) { printf("track %d none\n", t); continue; }
@@ -258,6 +260,9 @@ class StreamManifestTest(unittest.TestCase):
         self.assertIn('track 1 variant 0 bw 96000', out)
         out = self.run_exe('dash', '/langs.mpd', audio_track=2)
         self.assertIn('audio_language es title Castellano', out)
+        # all the languages, in the order audio_track counts them, whichever is chosen
+        self.assertIn('choice 1 en', out)
+        self.assertIn('choice 2 es Castellano', out)
         self.assertIn('track 1 variant 0 bw 64000', out)
         # an unknown track number falls back to the first
         self.assertIn('audio_language en', self.run_exe('dash', '/langs.mpd', audio_track=9))

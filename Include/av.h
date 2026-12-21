@@ -722,6 +722,23 @@ void show_audio_props( AUDIO_PROPERTIES *audio );
 void show_video_props( VIDEO_PROPERTIES *video );
 void show_subtitle_props( SUB_PROPERTIES *sub  );
 
+// What an adaptive stream (HLS, DASH, Smooth Streaming) offers besides what is being played: its qualities
+// and the audio in other languages. Filled by the parser that plays the manifest, best quality first, and sent to
+// the app with the rest of the metadata.
+#define STREAM_VARIANT_MAX	24
+#define STREAM_AUDIO_ALT_MAX	24
+
+typedef struct {
+	int		width, height;		// 0 when the manifest does not tell
+	int		bandwidth;		// bits per second, what option extra_hls_bandwidth selects it with
+	int		codec;			// 0 unknown, 1 H.264, 2 HEVC
+} STREAM_VARIANT;
+
+typedef struct {
+	char		language[16];		// the tag of the manifest, may be empty
+	char		name[64];		// may be empty
+} STREAM_AUDIO_ALT;
+
 typedef struct _av_props {
 	
 	int 		force_notify;
@@ -736,6 +753,11 @@ typedef struct _av_props {
 	int		subs;
 	int		subs_max;
 	SUB_PROPERTIES sub[SUB_TRACK_MAX];
+
+	int		variants;
+	STREAM_VARIANT	variant[STREAM_VARIANT_MAX];
+	int		audio_alts;		// in the order option extra_audio_track counts them, from 1
+	STREAM_AUDIO_ALT audio_alt[STREAM_AUDIO_ALT_MAX];
 
 	int		fonts;          // unused today (no "current selection" concept for
 					// fonts, unlike audio/video/subs) -- kept alongside

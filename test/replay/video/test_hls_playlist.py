@@ -63,6 +63,14 @@ int main(void){
  if(!m||m->nb_audio!=2||strcmp(m->audio[0].name,"English")||strcmp(m->audio[0].language,"en")||!m->audio[0].is_default||strcmp(m->audio[0].group,"g")||strcmp(m->audio[1].url,"http://h/x/es/a.m3u8")||m->audio[1].is_default||m->nb_subtitles!=1||strcmp(m->subtitles[0].url,"http://h/x/sub.m3u8")){puts("FAIL renditions");fails++;}
  hls_master_free(m);
  if(hls_playlist_kind(master)!=0||hls_playlist_kind(media)!=1||hls_playlist_kind("junk")!=-1){puts("FAIL kind");fails++;}
+ // the qualities the app is told of: the best first, a rate once, no codec the fetcher does not play, BANDWIDTH as the key
+ const char *ladder="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS=\"avc1.4d401e,mp4a.40.2\"\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,AVERAGE-BANDWIDTH=2500000,RESOLUTION=1920x1080,CODECS=\"hvc1.1.6.L120,mp4a.40.2\"\nhevc.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3200000,AVERAGE-BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS=\"avc1.64001f\"\ndup.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160,CODECS=\"av01.0.12M.10\"\nav1.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\"\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000\nnone.m3u8\n";
+ m=hls_parse_master(ladder,"http://h/m.m3u8");
+ HLS_QUALITY q4[8];
+ int nq=hls_master_qualities(m,q4,8);
+ if(nq!=4||q4[0].height!=1080||q4[0].bandwidth!=4000000||q4[0].codec!=1||q4[1].height!=1080||q4[1].bandwidth!=3000000||q4[1].codec!=2||q4[2].height!=360||q4[2].width!=640||q4[2].bandwidth!=800000||q4[3].height!=0||q4[3].bandwidth!=300000||q4[3].codec!=0){printf("FAIL qualities %d\n",nq);fails++;}
+ if(hls_master_qualities(m,q4,2)!=2){puts("FAIL qualities max");fails++;}
+ hls_master_free(m);
  return fails;}
 '''
 

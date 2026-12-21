@@ -35,6 +35,7 @@
 #include "dts.h"
 #include "stream_fd.h"
 #include <ctype.h>
+#include <limits.h>
 #include "hls_fetch.h"
 #include "hls_stream.h"
 #include "stream_manifest.h"
@@ -1349,6 +1350,29 @@ static HLS_STREAM *_open_hls_fetch( STREAM *s, int flags )
 	return hls;
 }
 
+// The qualities and the audio in other languages the manifest offers go to the app with the other tracks
+static void _stream_choices( HLS_STREAM *hls, AV_PROPERTIES *av )
+{
+	HLS_QUALITY qualities[STREAM_VARIANT_MAX];
+	const char *languages[STREAM_AUDIO_ALT_MAX], *names[STREAM_AUDIO_ALT_MAX];
+	int i, n = hls_stream_qualities( hls, qualities, STREAM_VARIANT_MAX );
+
+	av->variants = n;
+	for( i = 0; i < n; i++ ) {
+		av->variant[i].width = qualities[i].width;
+		av->variant[i].height = qualities[i].height;
+		av->variant[i].bandwidth = qualities[i].bandwidth > INT_MAX ? INT_MAX : (int)qualities[i].bandwidth;
+		av->variant[i].codec = qualities[i].codec;
+	}
+	n = hls_stream_audio_choices( hls, languages, names, STREAM_AUDIO_ALT_MAX );
+	av->audio_alts = n;
+	for( i = 0; i < n; i++ ) {
+		snprintf( av->audio_alt[i].language, sizeof(av->audio_alt[i].language), "%s", languages[i] ? languages[i] : "" );
+		snprintf( av->audio_alt[i].name, sizeof(av->audio_alt[i].name), "%s", names[i] ? names[i] : "" );
+	}
+serprintf( "FFMPEG: stream offers %d qualities and %d audio languages\r\n", av->variants, av->audio_alts );
+}
+
 static const char *_manifest_sub_language( void *ctx, int index );
 static int _manifest_sub_write( void *ctx, int index, int64_t media_start_ms, const char *path );
 
@@ -1500,6 +1524,8 @@ DBGP serprintf("info\r\n");
 
 	if (_parse_format(ff_p)) goto ErrorExit4;
 
+	if( ff_p->hls )
+		_stream_choices( ff_p->hls, &ff_p->av );
 	memcpy( &s->av, &ff_p->av, sizeof( AV_PROPERTIES ) );
 
 	if( ff_p->hls ) {

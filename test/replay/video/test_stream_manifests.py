@@ -209,7 +209,7 @@ class StreamManifestTest(unittest.TestCase):
         s = ROOT / 'Source'
         subprocess.run(['gcc', '-fsanitize=address,undefined', *xmlflags, '-I', str(ROOT / 'Include'), str(src),
                         str(s / 'xml_tree.c'), str(s / 'stream_manifest.c'), str(s / 'dash.c'), str(s / 'smooth.c'),
-                        str(s / 'hls_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
+                        str(s / 'adaptive_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS, '/text.mpd': MPD_TEXT,
                          '/v.ism/Manifest': ISM,

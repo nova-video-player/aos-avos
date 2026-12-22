@@ -20,7 +20,7 @@
 #include <string.h>
 #include <strings.h>
 
-#include "hls_fetch.h"
+#include "adaptive_fetch.h"
 #include "stream_manifest.h"
 
 // The path of the address ends where the query or the fragment starts.

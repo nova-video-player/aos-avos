@@ -25,7 +25,7 @@
 #include <libavutil/mem.h>
 
 #include "athread.h"
-#include "hls_fetch.h"
+#include "adaptive_fetch.h"
 #include "hls_playlist.h"
 #include "sub_text.h"
 #include "manifest_subtitles.h"

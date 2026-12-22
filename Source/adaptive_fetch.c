@@ -14,12 +14,12 @@
  * limitations under the License.
  */
 
-// See hls_fetch.h. Three parts: the downloader thread (playlists, segments, quality choice),
+// See adaptive_fetch.h. Three parts: the downloader thread (playlists, segments, quality choice),
 // the byte source that feeds a demuxer with the segments of one quality, and the reader that
 // moves from one demuxer to the next at a segment boundary.
 
 #include "athread.h"
-#include "hls_fetch.h"
+#include "adaptive_fetch.h"
 #include "hls_params.h"
 #include "hls_playlist.h"
 
@@ -99,12 +99,12 @@ typedef struct {
 
 typedef struct Feed Feed;
 
-struct HLS_FETCH {
-	HLS_FETCH_PARAMS params;
+struct ADAPTIVE_FETCH {
+	ADAPTIVE_FETCH_PARAMS params;
 	AVDictionary    *http;
 	HLS_MASTER      *master;
 	int              own_master;
-	HLS_FETCH_SOURCE source;        // when the qualities come from a manifest and not a playlist
+	ADAPTIVE_FETCH_SOURCE source;        // when the qualities come from a manifest and not a playlist
 	int              has_source;
 	int              min_rungs;
 	int              audio;
@@ -173,7 +173,7 @@ struct HLS_FETCH {
 };
 
 struct Feed {
-	HLS_FETCH *f;
+	ADAPTIVE_FETCH *f;
 	int        rung;
 	Entry     *cur;
 	size_t     pos;               // in cur->init when in_init, else in cur->data
@@ -204,7 +204,7 @@ static int64_t now_ms( void )
 
 static int interrupt_download( void *opaque )
 {
-	HLS_FETCH *f = opaque;
+	ADAPTIVE_FETCH *f = opaque;
 	return FLAG_GET( f->stop ) || FLAG_GET( f->cancel );
 }
 
@@ -226,7 +226,7 @@ static int open_url( const AVDictionary *http, AVIOInterruptCB *cb, const char *
 	return ret;
 }
 
-static int open_file( HLS_FETCH *f, const char *url, int64_t offset, int64_t length, AVIOContext **pb )
+static int open_file( ADAPTIVE_FETCH *f, const char *url, int64_t offset, int64_t length, AVIOContext **pb )
 {
 	AVIOInterruptCB cb = { interrupt_download, f };
 	return open_url( f->http, &cb, url, offset, length, pb );
@@ -293,7 +293,7 @@ static int interrupt_download( void *opaque );
 
 // Reads a whole small file. Returns a NUL terminated buffer, *final_url (malloc()ed) tells where
 // it came from after redirects.
-static uint8_t *fetch_small( HLS_FETCH *f, const char *url, size_t max, size_t *size, char **final_url )
+static uint8_t *fetch_small( ADAPTIVE_FETCH *f, const char *url, size_t max, size_t *size, char **final_url )
 {
 	return hls_http_get( f->http, interrupt_download, f, url, -1, -1, max, size, final_url );
 }
@@ -313,7 +313,7 @@ static double ewma_get( const Ewma *e )
 	return zero > 0 ? e->value / zero : 0;
 }
 
-static double estimate( const HLS_FETCH *f )
+static double estimate( const ADAPTIVE_FETCH *f )
 {
 	double a = ewma_get( &f->fast ), b = ewma_get( &f->slow );
 	return a < b ? a : b;
@@ -321,7 +321,7 @@ static double estimate( const HLS_FETCH *f )
 
 // ---------------------------------------------------------------- playlists
 
-static int rung_by_height( const HLS_FETCH *f, int *bw_order, int n, int height )
+static int rung_by_height( const ADAPTIVE_FETCH *f, int *bw_order, int n, int height )
 {
 	int i, best = -1;
 	for( i = 0; i < n; i++ ) {
@@ -339,7 +339,7 @@ static int by_bandwidth( const void *a, const void *b )
 }
 
 // Makes a parsed playlist the one of the quality
-static int install_media( HLS_FETCH *f, int r, HLS_MEDIA *media )
+static int install_media( ADAPTIVE_FETCH *f, int r, HLS_MEDIA *media )
 {
 	Rung *rung = &f->rungs[r];
 
@@ -355,7 +355,7 @@ static int install_media( HLS_FETCH *f, int r, HLS_MEDIA *media )
 	return 0;
 }
 
-static int load_url( HLS_FETCH *f, int r, const char *url )
+static int load_url( ADAPTIVE_FETCH *f, int r, const char *url )
 {
 	char *final_url = NULL;
 	size_t size;
@@ -372,7 +372,7 @@ static int load_url( HLS_FETCH *f, int r, const char *url )
 
 // Loads the playlist of a quality, returns 0 on success. For live streams it is reloaded when
 // older than half a target duration.
-static int load_media( HLS_FETCH *f, int r, int force )
+static int load_media( ADAPTIVE_FETCH *f, int r, int force )
 {
 	Rung *rung = &f->rungs[r];
 
@@ -403,7 +403,7 @@ static int load_media( HLS_FETCH *f, int r, int force )
 
 // Low latency: loads the playlist once it lists the part (msn, part). A server that supports it
 // holds the request until then, others are asked again shortly.
-static int load_media_block( HLS_FETCH *f, int r, int64_t msn, int part )
+static int load_media_block( ADAPTIVE_FETCH *f, int r, int64_t msn, int part )
 {
 	const char *base = f->rungs[r].variant->url;
 	const HLS_MEDIA *media = f->rungs[r].media;
@@ -422,7 +422,7 @@ static int load_media_block( HLS_FETCH *f, int r, int64_t msn, int part )
 		if( ret >= 0 || ret == AVERROR_PATCHWELCOME || interrupt_download( f ) )
 			return ret;
 		// a server that refuses the request is asked the usual way from now on
-		logf_( AV_LOG_WARNING, "HLS fetch: blocking playlist reload failed (%s), polling\n", av_err2str( ret ) );
+		logf_( AV_LOG_WARNING, "Adaptive fetch: blocking playlist reload failed (%s), polling\n", av_err2str( ret ) );
 		f->ll_block = 0;
 	}
 	av_usleep( (media && media->part_target_ms ? media->part_target_ms / 2 : 200) * 1000 );
@@ -430,7 +430,7 @@ static int load_media_block( HLS_FETCH *f, int r, int64_t msn, int part )
 }
 
 // Quality to start with and the ones allowed after it. Sorts f->rungs by bandwidth.
-static int build_ladder( HLS_FETCH *f, int max_height )
+static int build_ladder( ADAPTIVE_FETCH *f, int max_height )
 {
 	HLS_MASTER *m = f->master;
 	int i, n = 0, start = -1, family = 0, start_height;
@@ -491,7 +491,7 @@ static int build_ladder( HLS_FETCH *f, int max_height )
 
 // ---------------------------------------------------------------- choosing
 
-static int usable_below( const HLS_FETCH *f, int r )
+static int usable_below( const ADAPTIVE_FETCH *f, int r )
 {
 	int i;
 	for( i = r - 1; i >= 0; i-- ) {
@@ -502,12 +502,12 @@ static int usable_below( const HLS_FETCH *f, int r )
 }
 
 // The quality of the next segment. Called with the mutex held, held is what the consumer buffers.
-static int may_switch( HLS_FETCH *f )
+static int may_switch( ADAPTIVE_FETCH *f )
 {
 	return !f->params.can_switch || f->params.can_switch( f->params.opaque );
 }
 
-static int choose_rung( HLS_FETCH *f, int held )
+static int choose_rung( ADAPTIVE_FETCH *f, int held )
 {
 	int64_t now = now_ms();
 	double est = estimate( f );
@@ -533,7 +533,7 @@ static int choose_rung( HLS_FETCH *f, int held )
 	return target;
 }
 
-static void note_switch( HLS_FETCH *f, int to, const char *why, int held )
+static void note_switch( ADAPTIVE_FETCH *f, int to, const char *why, int held )
 {
 	int64_t now = now_ms();
 	if( to == f->rung )
@@ -544,7 +544,7 @@ static void note_switch( HLS_FETCH *f, int to, const char *why, int held )
 		if( f->up_wait > UP_WAIT_MAX_MS )
 			f->up_wait = UP_WAIT_MAX_MS;
 	}
-	logf_( AV_LOG_INFO, "HLS fetch: %s to %dp %lld bit/s (%s, estimate %.0f bit/s, buffered %d ms)\n",
+	logf_( AV_LOG_INFO, "Adaptive fetch: %s to %dp %lld bit/s (%s, estimate %.0f bit/s, buffered %d ms)\n",
 		to > f->rung ? "up" : "down", f->rungs[to].height, (long long)f->rungs[to].bandwidth, why,
 		estimate( f ), held + (int)f->queued_ms );
 	f->rung = to;
@@ -585,7 +585,7 @@ static int live_start_index( const HLS_MEDIA *media, int64_t start_ms )
 
 // Index of the segment to download next in the playlist of rung r: -1 when it is not there
 // yet (live), -2 when there are no more. Sets *start_ms to where it starts on the timeline.
-static int find_segment( HLS_FETCH *f, int r, int64_t *start_ms )
+static int find_segment( ADAPTIVE_FETCH *f, int r, int64_t *start_ms )
 {
 	const HLS_MEDIA *media = f->rungs[r].media;
 	int i;
@@ -601,13 +601,13 @@ static int find_segment( HLS_FETCH *f, int r, int64_t *start_ms )
 		for( i = 0; i < media->nb_segments && media->segments[i].seq < f->next_seq; i++ ) ;
 		if( media->progressive && f->ll_lag_check && i < media->nb_segments &&
 				media->live_edge_ms - media->segments[i].time_ms > media->latency_ms + LL_MAX_LAG_SEGMENTS * (int64_t)media->target_ms ) {
-			logf_( AV_LOG_WARNING, "HLS fetch: %lld ms behind the live edge, skipping ahead\n",
+			logf_( AV_LOG_WARNING, "Adaptive fetch: %lld ms behind the live edge, skipping ahead\n",
 				(long long)(media->live_edge_ms - media->segments[i].time_ms) );
 			f->next_seq = media->segments[live_start_index( media, -1 )].seq;
 			for( i = 0; i < media->nb_segments && media->segments[i].seq < f->next_seq; i++ ) ;
 		}
 		if( i < media->nb_segments && i == 0 && media->segments[0].seq > f->next_seq )
-			logf_( AV_LOG_WARNING, "HLS fetch: fell behind the live playlist, skipping %lld segments\n",
+			logf_( AV_LOG_WARNING, "Adaptive fetch: fell behind the live playlist, skipping %lld segments\n",
 				(long long)(media->segments[0].seq - f->next_seq) );
 		if( i >= media->nb_segments )
 			return media->ended ? -2 : -1;
@@ -751,7 +751,7 @@ static int ll_find( const HLS_MEDIA *m, int64_t *seq, int *part, HLS_SEGMENT *ou
 }
 
 // The initialization section of a segment, a copy that the caller frees.
-static int load_init( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, uint8_t **init, size_t *size )
+static int load_init( ADAPTIVE_FETCH *f, int r, const HLS_SEGMENT *seg, uint8_t **init, size_t *size )
 {
 	Rung *rung = &f->rungs[r];
 	const HLS_FILE *map;
@@ -825,7 +825,7 @@ enum { DOWNLOADED = 0, ABANDONED = 1 };
 
 // Downloads the segment into a new entry. Returns DOWNLOADED, ABANDONED (*lower is then the
 // quality to try) or an error. rate gets the speed measured, in bit/s, 0 when not measured.
-static int download_segment( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int abandons,
+static int download_segment( ADAPTIVE_FETCH *f, int r, const HLS_SEGMENT *seg, int abandons,
 		Entry **out, int *lower, double *rate )
 {
 	AVIOContext *pb;
@@ -922,7 +922,7 @@ static int download_segment( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int ab
 					// not worth it when finishing is faster than fetching again
 					double again_ms = f->rungs[low].bandwidth / 8.0 * seg->duration_ms / 1000 * 8000.0 / bps;
 					if( remaining_ms > again_ms * 1.2 ) {
-						logf_( AV_LOG_INFO, "HLS fetch: giving up segment %lld at %.0f%% (%.0f bit/s, %.0f ms left, "
+						logf_( AV_LOG_INFO, "Adaptive fetch: giving up segment %lld at %.0f%% (%.0f bit/s, %.0f ms left, "
 							"%d ms buffered)\n", (long long)seg->seq, 100.0 * e->size / total, bps, remaining_ms, held );
 						ewma_add( &f->fast, bps, elapsed / 1000.0 );
 						ewma_add( &f->slow, bps, elapsed / 1000.0 );
@@ -955,7 +955,7 @@ static int download_segment( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int ab
 // that the demuxer gets the frames as they are produced. Like download_segment() it returns
 // DOWNLOADED, ABANDONED (the rest of the segment is not worth waiting for) or an error. rate gets
 // the speed of the link: only reads that filled the buffer tell it, the others waited for the producer.
-static int download_progressive( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, int64_t start_ms, int generation,
+static int download_progressive( ADAPTIVE_FETCH *f, int r, const HLS_SEGMENT *seg, int64_t start_ms, int generation,
 		int abandons, int *lower, double *rate, int *behind )
 {
 	AVIOContext *pb;
@@ -1072,7 +1072,7 @@ static int download_progressive( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, in
 			if( budget < seg->duration_ms * STARTUP_SEGMENT_FRACTION )
 				budget = seg->duration_ms * STARTUP_SEGMENT_FRACTION;
 			if( low >= 0 && bps < f->rungs[r].bandwidth && remaining_ms > budget ) {
-				logf_( AV_LOG_INFO, "HLS fetch: giving up segment %lld after %zu bytes (%.0f bit/s, %.0f ms left, %d ms buffered)\n",
+				logf_( AV_LOG_INFO, "Adaptive fetch: giving up segment %lld after %zu bytes (%.0f bit/s, %.0f ms left, %d ms buffered)\n",
 					(long long)seg->seq, total, bps, remaining_ms, held );
 				ewma_add( &f->fast, bps, seg->duration_ms / 1000.0 );
 				ewma_add( &f->slow, bps, seg->duration_ms / 1000.0 );
@@ -1092,13 +1092,13 @@ static int download_progressive( HLS_FETCH *f, int r, const HLS_SEGMENT *seg, in
 	return ret < 0 ? ret : AVERROR(EIO);
 }
 
-static int queue_full( const HLS_FETCH *f )
+static int queue_full( const ADAPTIVE_FETCH *f )
 {
 	int ahead = f->params.ahead_ms ? f->params.ahead_ms : DEFAULT_AHEAD_MS;
 	return f->queued_ms >= ahead || f->queued_bytes >= MAX_QUEUE_BYTES;
 }
 
-static void wait_ms( HLS_FETCH *f, int ms )
+static void wait_ms( ADAPTIVE_FETCH *f, int ms )
 {
 	struct timespec ts;
 	clock_gettime( CLOCK_REALTIME, &ts );
@@ -1113,7 +1113,7 @@ static void wait_ms( HLS_FETCH *f, int ms )
 
 static void *download_thread( void *arg )
 {
-	HLS_FETCH *f = arg;
+	ADAPTIVE_FETCH *f = arg;
 	int abandons = 0, forced = -1;
 
 	pthread_mutex_lock( &f->mutex );
@@ -1163,7 +1163,7 @@ static void *download_thread( void *arg )
 					// well behind the live edge: skip ahead
 					int64_t lag = ll_end_ms( media ) - copy.time_ms;
 					if( lag > ll_hold_ms( media ) + LL_MAX_LAG_SEGMENTS * (int64_t)media->target_ms ) {
-						logf_( AV_LOG_WARNING, "HLS fetch: %lld ms behind the live edge, skipping ahead\n", (long long)lag );
+						logf_( AV_LOG_WARNING, "Adaptive fetch: %lld ms behind the live edge, skipping ahead\n", (long long)lag );
 						ll_start( media, -1, &f->next_seq, &f->next_part );
 						found = ll_find( media, &f->next_seq, &f->next_part, &copy, &is_part );
 					}
@@ -1192,7 +1192,7 @@ static void *download_thread( void *arg )
 					continue;
 				}
 				if( found == -2 ) {
-					logf_( AV_LOG_WARNING, "HLS fetch: fell behind the live playlist\n" );
+					logf_( AV_LOG_WARNING, "Adaptive fetch: fell behind the live playlist\n" );
 					ll_start( media, -1, &f->next_seq, &f->next_part );
 					found = ll_find( media, &f->next_seq, &f->next_part, &copy, &is_part );
 				}
@@ -1254,7 +1254,7 @@ static void *download_thread( void *arg )
 		}
 		if( ret < 0 && hinted && !f->stop && f->generation == generation ) {
 			// a server that does not hold a request for the part its playlist hints at is asked the usual way
-			logf_( AV_LOG_WARNING, "HLS fetch: preload hint failed (%s), not used again\n", av_err2str( ret ) );
+			logf_( AV_LOG_WARNING, "Adaptive fetch: preload hint failed (%s), not used again\n", av_err2str( ret ) );
 			f->ll_hint = 0;
 			entry_free( e );
 			e = NULL;
@@ -1338,7 +1338,7 @@ failed:
 		entry_free( e );
 		if( f->stop || f->generation != generation )
 			continue;
-		logf_( AV_LOG_WARNING, "HLS fetch: quality %d failed (%s)\n", r, av_err2str( ret ) );
+		logf_( AV_LOG_WARNING, "Adaptive fetch: quality %d failed (%s)\n", r, av_err2str( ret ) );
 		if( f->ll && f->next_part > 0 ) {
 			// the rest of the segment is lost, the next quality starts with the next one
 			f->next_seq++;
@@ -1360,14 +1360,14 @@ failed:
 
 // ---------------------------------------------------------------- byte source
 
-static int reader_interrupted( HLS_FETCH *f )
+static int reader_interrupted( ADAPTIVE_FETCH *f )
 {
 	return f->params.interrupt && f->params.interrupt( f->params.opaque );
 }
 
 // Waits for the first complete segment in the queue. Returns 0 with the mutex held, or an AVERROR
 // code (AVERROR_EOF at the end of the stream) with it released.
-static int wait_head( HLS_FETCH *f )
+static int wait_head( ADAPTIVE_FETCH *f )
 {
 	pthread_mutex_lock( &f->mutex );
 	for( ;; ) {
@@ -1393,7 +1393,7 @@ static int wait_head( HLS_FETCH *f )
 static int feed_read( void *opaque, uint8_t *buf, int size )
 {
 	Feed *fd = opaque;
-	HLS_FETCH *f = fd->f;
+	ADAPTIVE_FETCH *f = fd->f;
 
 	for( ;;) {
 		if( fd->cur ) {
@@ -1470,7 +1470,7 @@ static int is_media( enum AVMediaType type )
 }
 
 // Which stream of the first demuxer each stream of ctx is, by kind and order.
-static int build_map( HLS_FETCH *f, AVFormatContext *ctx )
+static int build_map( ADAPTIVE_FETCH *f, AVFormatContext *ctx )
 {
 	int *map = av_malloc_array( ctx->nb_streams ? ctx->nb_streams : 1, sizeof(*map) );
 	unsigned i, j;
@@ -1512,7 +1512,7 @@ static int build_map( HLS_FETCH *f, AVFormatContext *ctx )
 	return 0;
 }
 
-static void close_ctx( HLS_FETCH *f )
+static void close_ctx( ADAPTIVE_FETCH *f )
 {
 	if( f->ctx && f->ctx != f->main ) {
 		AVFormatContext *ctx = f->ctx;
@@ -1525,7 +1525,7 @@ static void close_ctx( HLS_FETCH *f )
 
 // A demuxer that cannot be used: the quality is dropped, and the stream restarts at the
 // segment it began with.
-static void drop_rung( HLS_FETCH *f, int rung, int64_t start_ms, int64_t seq, int part )
+static void drop_rung( ADAPTIVE_FETCH *f, int rung, int64_t start_ms, int64_t seq, int part )
 {
 	pthread_mutex_lock( &f->mutex );
 	f->rungs[rung].unusable = 1;
@@ -1553,7 +1553,7 @@ static void drop_rung( HLS_FETCH *f, int rung, int64_t start_ms, int64_t seq, in
 
 // Opens the demuxer of the segments at the head of the queue. *fmt is the context to use for
 // the first one.
-static int open_demuxer( HLS_FETCH *f, AVFormatContext **fmt, AVDictionary **options )
+static int open_demuxer( ADAPTIVE_FETCH *f, AVFormatContext **fmt, AVDictionary **options )
 {
 	AVDictionary *local = NULL;
 	AVDictionary **opts = options ? options : &local;
@@ -1652,12 +1652,12 @@ static int open_demuxer( HLS_FETCH *f, AVFormatContext **fmt, AVDictionary **opt
 	return 0;
 }
 
-int hls_fetch_open_input( HLS_FETCH *f, AVFormatContext **fmt, AVDictionary **options )
+int adaptive_fetch_open_input( ADAPTIVE_FETCH *f, AVFormatContext **fmt, AVDictionary **options )
 {
 	return open_demuxer( f, fmt, options );
 }
 
-static int read_one( HLS_FETCH *f, AVPacket *packet )
+static int read_one( ADAPTIVE_FETCH *f, AVPacket *packet )
 {
 	for( ;; ) {
 		int ret;
@@ -1700,7 +1700,7 @@ static int read_one( HLS_FETCH *f, AVPacket *packet )
 	}
 }
 
-static int64_t packet_us( HLS_FETCH *f, const AVPacket *p )
+static int64_t packet_us( ADAPTIVE_FETCH *f, const AVPacket *p )
 {
 	int64_t ts = p->pts != AV_NOPTS_VALUE ? p->pts : p->dts;
 	if( ts == AV_NOPTS_VALUE )
@@ -1717,7 +1717,7 @@ static void free_packets( AVPacket ***list, int *count )
 	*count = 0;
 }
 
-static void clear_seek( HLS_FETCH *f )
+static void clear_seek( ADAPTIVE_FETCH *f )
 {
 	free_packets( &f->held, &f->nb_held );
 	f->cap_held = 0;
@@ -1727,7 +1727,7 @@ static void clear_seek( HLS_FETCH *f )
 }
 
 // The seek is over: what was collected from the key frame on is handed out, then last, if any.
-static int finish_seek( HLS_FETCH *f, AVPacket *last )
+static int finish_seek( ADAPTIVE_FETCH *f, AVPacket *last )
 {
 	int i, first = f->start_idx >= 0 ? f->start_idx : 0;
 	AVPacket **out = av_calloc( f->nb_held - first + 1, sizeof(*out) );
@@ -1763,7 +1763,7 @@ static int finish_seek( HLS_FETCH *f, AVPacket *last )
 	return 0;
 }
 
-int hls_fetch_read( HLS_FETCH *f, AVPacket *packet )
+int adaptive_fetch_read( ADAPTIVE_FETCH *f, AVPacket *packet )
 {
 	int video = -1;
 	unsigned i;
@@ -1831,7 +1831,7 @@ int hls_fetch_read( HLS_FETCH *f, AVPacket *packet )
 	}
 }
 
-int hls_fetch_seek( HLS_FETCH *f, int64_t ts_us )
+int adaptive_fetch_seek( ADAPTIVE_FETCH *f, int64_t ts_us )
 {
 	int64_t position_ms = (ts_us - (f->main && f->main->start_time != AV_NOPTS_VALUE ? f->main->start_time : 0)) / 1000
 		+ f->first_ms;
@@ -1886,27 +1886,27 @@ int hls_fetch_seek( HLS_FETCH *f, int64_t ts_us )
 
 // ---------------------------------------------------------------- open, close, info
 
-int64_t hls_fetch_duration_ms( const HLS_FETCH *f )
+int64_t adaptive_fetch_duration_ms( const ADAPTIVE_FETCH *f )
 {
 	return f->live ? 0 : f->total_ms;
 }
 
-int hls_fetch_is_live( const HLS_FETCH *f )
+int adaptive_fetch_is_live( const ADAPTIVE_FETCH *f )
 {
 	return f->live;
 }
 
-int hls_fetch_switches( const HLS_FETCH *f )
+int adaptive_fetch_switches( const ADAPTIVE_FETCH *f )
 {
 	return f->switches;
 }
 
-int hls_fetch_qualities( const HLS_FETCH *f, HLS_QUALITY *out, int max )
+int adaptive_fetch_qualities( const ADAPTIVE_FETCH *f, HLS_QUALITY *out, int max )
 {
 	return f->audio ? 0 : hls_master_qualities( f->master, out, max );
 }
 
-void hls_fetch_quality( const HLS_FETCH *f, int *height, int64_t *bandwidth )
+void adaptive_fetch_quality( const ADAPTIVE_FETCH *f, int *height, int64_t *bandwidth )
 {
 	int r = f->feed ? f->feed->rung : f->ref_rung;
 	*height = f->rungs[r].height;
@@ -1914,19 +1914,19 @@ void hls_fetch_quality( const HLS_FETCH *f, int *height, int64_t *bandwidth )
 }
 
 
-void hls_fetch_close( HLS_FETCH **pf );
+void adaptive_fetch_close( ADAPTIVE_FETCH **pf );
 
-static HLS_FETCH *fail( HLS_FETCH *f, const char **why_not, const char *why )
+static ADAPTIVE_FETCH *fail( ADAPTIVE_FETCH *f, const char **why_not, const char *why )
 {
 	if( why_not )
 		*why_not = why;
-	hls_fetch_close( &f );
+	adaptive_fetch_close( &f );
 	return NULL;
 }
 
-static HLS_FETCH *fetch_alloc( const HLS_FETCH_PARAMS *params )
+static ADAPTIVE_FETCH *fetch_alloc( const ADAPTIVE_FETCH_PARAMS *params )
 {
-	HLS_FETCH *f = av_mallocz( sizeof(*f) );
+	ADAPTIVE_FETCH *f = av_mallocz( sizeof(*f) );
 
 	if( !f )
 		return NULL;
@@ -1943,7 +1943,7 @@ static HLS_FETCH *fetch_alloc( const HLS_FETCH_PARAMS *params )
 }
 
 // The qualities are known: loads the first playlist and starts downloading.
-static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_not )
+static ADAPTIVE_FETCH *fetch_start( ADAPTIVE_FETCH *f, int max_height, const char **why_not )
 {
 	const HLS_MEDIA *media;
 	int ret;
@@ -1999,7 +1999,7 @@ static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_no
 	}
 	f->last_switch = now_ms();
 	f->up_wait = UP_WAIT_MS;
-	logf_( AV_LOG_INFO, "HLS fetch: %d %s, starting at %dp %lld bit/s, %s\n", f->nb_rungs,
+	logf_( AV_LOG_INFO, "Adaptive fetch: %d %s, starting at %dp %lld bit/s, %s\n", f->nb_rungs,
 		f->audio ? "audio qualities" : "qualities", f->rungs[f->rung].height,
 		(long long)f->rungs[f->rung].bandwidth, f->ll ? "low latency live" : f->live ? "live" : "on demand" );
 	if( apthread_create( &f->thread, NULL, download_thread, f, "hls fetch" ) )
@@ -2008,9 +2008,9 @@ static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_no
 	return f;
 }
 
-HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, const char **why_not )
+ADAPTIVE_FETCH *adaptive_fetch_open( const char *url, const ADAPTIVE_FETCH_PARAMS *params, const char **why_not )
 {
-	HLS_FETCH *f = fetch_alloc( params );
+	ADAPTIVE_FETCH *f = fetch_alloc( params );
 	uint8_t *text;
 	size_t size;
 	char *final_url = NULL;
@@ -2040,9 +2040,9 @@ HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, cons
 	return fetch_start( f, params->max_height, why_not );
 }
 
-HLS_FETCH *hls_fetch_open_source( const HLS_FETCH_SOURCE *source, const HLS_FETCH_PARAMS *params, const char **why_not )
+ADAPTIVE_FETCH *adaptive_fetch_open_source( const ADAPTIVE_FETCH_SOURCE *source, const ADAPTIVE_FETCH_PARAMS *params, const char **why_not )
 {
-	HLS_FETCH *f = fetch_alloc( params );
+	ADAPTIVE_FETCH *f = fetch_alloc( params );
 
 	if( !f )
 		return NULL;
@@ -2055,14 +2055,14 @@ HLS_FETCH *hls_fetch_open_source( const HLS_FETCH_SOURCE *source, const HLS_FETC
 	return fetch_start( f, params->max_height, why_not );
 }
 
-int64_t hls_fetch_start_ms( const HLS_FETCH *f )
+int64_t adaptive_fetch_start_ms( const ADAPTIVE_FETCH *f )
 {
 	return f->first_ms;
 }
 
-void hls_fetch_close( HLS_FETCH **pf )
+void adaptive_fetch_close( ADAPTIVE_FETCH **pf )
 {
-	HLS_FETCH *f = *pf;
+	ADAPTIVE_FETCH *f = *pf;
 	int i;
 
 	if( !f )

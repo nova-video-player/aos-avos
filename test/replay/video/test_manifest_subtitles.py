@@ -29,7 +29,7 @@ FFMPEG_PREFIX = os.environ.get('FFMPEG_PREFIX')
 C_TEST = r"""
 #include "sub_text.h"
 #include "manifest_subtitles.h"
-#include "hls_fetch.h"
+#include "adaptive_fetch.h"
 #include <libavutil/mem.h>
 #include <stdio.h>
 #include <stdlib.h>

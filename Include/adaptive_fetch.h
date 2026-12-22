@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef HLS_FETCH_H
-#define HLS_FETCH_H
+#ifndef ADAPTIVE_FETCH_H
+#define ADAPTIVE_FETCH_H
 
 #include <libavformat/avformat.h>
 #include "hls_playlist.h"
@@ -30,14 +30,14 @@
 //	    fed the segments of that quality only, so nothing has to be spliced, and live fragmented
 //	    MP4 can switch like anything else.
 //
-//	Only playlists it fully understands are handled. hls_fetch_open() returns NULL for the others
+//	Only playlists it fully understands are handled. adaptive_fetch_open() returns NULL for the others
 //	(a media playlist, encrypted, discontinuities, separate audio playlists (live), ...)
 //	and says why, the caller plays those with FFmpeg's demuxer.
 //
 //	Packets come out with the stream indexes and time bases of the format returned by
-//	hls_fetch_open_input(), whatever quality they are from.
+//	adaptive_fetch_open_input(), whatever quality they are from.
 
-typedef struct HLS_FETCH HLS_FETCH;
+typedef struct ADAPTIVE_FETCH ADAPTIVE_FETCH;
 
 
 
@@ -51,7 +51,7 @@ typedef struct {
 	void  *opaque;
 	int    max_height;                 // the best quality up to this height is played first
 	int    ahead_ms;                   // how far to download ahead, 0 for the default
-} HLS_FETCH_PARAMS;
+} ADAPTIVE_FETCH_PARAMS;
 
 // A track whose qualities and segments come from a manifest (DASH, Smooth Streaming) and not from
 // HLS playlists. The qualities are HLS_VARIANTs, their url is only a name.
@@ -66,9 +66,9 @@ typedef struct {
 	void       *opaque;
 	int         audio;         // an audio track: its best quality only, no switching
 	int64_t     start_ms;      // live: where on the timeline to start, -1 for near the live edge
-} HLS_FETCH_SOURCE;
+} ADAPTIVE_FETCH_SOURCE;
 
-HLS_FETCH *hls_fetch_open_source( const HLS_FETCH_SOURCE *source, const HLS_FETCH_PARAMS *params, const char **why_not );
+ADAPTIVE_FETCH *adaptive_fetch_open_source( const ADAPTIVE_FETCH_SOURCE *source, const ADAPTIVE_FETCH_PARAMS *params, const char **why_not );
 
 // Reads a small file (a manifest) through the same HTTP options. Returns a NUL terminated buffer to
 // free with av_free(), NULL on failure. A range is applied when offset >= 0. *final_url, when not
@@ -77,34 +77,34 @@ uint8_t *hls_http_get( const AVDictionary *http, int (*interrupt)( void * ), voi
 		int64_t offset, int64_t length, size_t max, size_t *size, char **final_url );
 
 // Where on the timeline the first segment starts (for a live stream: where it starts playing).
-int64_t hls_fetch_start_ms( const HLS_FETCH *fetch );
+int64_t adaptive_fetch_start_ms( const ADAPTIVE_FETCH *fetch );
 
 // Fetches the master playlist and the first media playlist. NULL when it cannot be played here,
 // *why_not then holds a short reason (a constant string), or "error" when the download failed.
-HLS_FETCH *hls_fetch_open( const char *url, const HLS_FETCH_PARAMS *params, const char **why_not );
+ADAPTIVE_FETCH *adaptive_fetch_open( const char *url, const ADAPTIVE_FETCH_PARAMS *params, const char **why_not );
 
 // Opens the demuxer of the first segments in *fmt, allocating it when *fmt is NULL. The caller
-// probes its streams as for any input, then reads with hls_fetch_read().
-int hls_fetch_open_input( HLS_FETCH *fetch, AVFormatContext **fmt, AVDictionary **options );
+// probes its streams as for any input, then reads with adaptive_fetch_read().
+int adaptive_fetch_open_input( ADAPTIVE_FETCH *fetch, AVFormatContext **fmt, AVDictionary **options );
 
 // Like av_read_frame().
-int hls_fetch_read( HLS_FETCH *fetch, AVPacket *packet );
+int adaptive_fetch_read( ADAPTIVE_FETCH *fetch, AVPacket *packet );
 
 // Like avformat_seek_file() to ts_us: the next packets are those from the last key frame at or
 // before it. ts_us is in the timestamps of the packets (start_time of the format included).
 // Not possible for live streams.
-int hls_fetch_seek( HLS_FETCH *fetch, int64_t ts_us );
+int adaptive_fetch_seek( ADAPTIVE_FETCH *fetch, int64_t ts_us );
 
-int64_t hls_fetch_duration_ms( const HLS_FETCH *fetch );   // 0 for live streams
-int     hls_fetch_is_live( const HLS_FETCH *fetch );
+int64_t adaptive_fetch_duration_ms( const ADAPTIVE_FETCH *fetch );   // 0 for live streams
+int     adaptive_fetch_is_live( const ADAPTIVE_FETCH *fetch );
 
 // The qualities the stream offers that can be played, see hls_master_qualities(). 0 for an audio track.
-int     hls_fetch_qualities( const HLS_FETCH *fetch, HLS_QUALITY *out, int max );
+int     adaptive_fetch_qualities( const ADAPTIVE_FETCH *fetch, HLS_QUALITY *out, int max );
 
 // Number of quality changes so far, and the height and bandwidth of the quality being read.
-int     hls_fetch_switches( const HLS_FETCH *fetch );
-void    hls_fetch_quality( const HLS_FETCH *fetch, int *height, int64_t *bandwidth );
+int     adaptive_fetch_switches( const ADAPTIVE_FETCH *fetch );
+void    adaptive_fetch_quality( const ADAPTIVE_FETCH *fetch, int *height, int64_t *bandwidth );
 
-void    hls_fetch_close( HLS_FETCH **fetch );
+void    adaptive_fetch_close( ADAPTIVE_FETCH **fetch );
 
 #endif

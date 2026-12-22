@@ -6,7 +6,7 @@ subtitles reach the subtitle pipeline.
 
 ## Where it plugs in
 
-`stream_parser_ffmpeg.c` `_open()` first tries `_open_hls_fetch()`. The segment fetcher plays:
+`stream_parser_ffmpeg.c` `_open()` first tries `_open_adaptive_fetch()`. The segment fetcher plays:
 
 - HLS master playlists in automatic quality (also a chosen audio language),
 - DASH manifests (`.mpd`), and
@@ -19,10 +19,10 @@ used: <why>`. The fetcher can be turned off with the debug parameter `ffhf`.
 
 | File | Role |
 |---|---|
-| `hls_fetch.c`, `hls_playlist.c`, `hls_params.c` | The fetcher: playlists, a download thread that queues complete segments, measuring, quality switching, live and low latency reloading, seeking. Also gives FFmpeg a custom input (`hls_fetch_open_input`) that reads the queued segments. |
+| `adaptive_fetch.c`, `hls_playlist.c`, `hls_params.c` | The fetcher: playlists, a download thread that queues complete segments, measuring, quality switching, live and low latency reloading, seeking. Also gives FFmpeg a custom input (`adaptive_fetch_open_input`) that reads the queued segments. |
 | `stream_manifest.c` | The common description of a manifest (qualities, segments, live, audio and subtitle lists), and the HLS master with separate audio. |
 | `dash.c`, `smooth.c`, `xml_tree.c` | DASH and Smooth manifests, read with libxml2 into a small tree. |
-| `hls_stream.c` | One stream made of two fetchers (video qualities and the chosen audio), read by packet time, and the entry points the parser calls. |
+| `adaptive_stream.c` | One stream made of two fetchers (video qualities and the chosen audio), read by packet time, and the entry points the parser calls. |
 | `manifest_subtitles.c`, `sub_text.c` | The subtitle tracks of a manifest, and the conversion of WebVTT cue text to ASS (see below). |
 
 ## What the engine reports to the app
@@ -59,14 +59,16 @@ the segments of an on demand playlist, also fragmented MP4 with `EXT-X-MAP`; DAS
 a `.vtt` or TTML file, or segments in MP4 `wvtt`/`stpp` or TTML of a static presentation) take the
 path of external subtitle files, so everything the user can do with those works for them:
 
-1. `hls_stream_subtitles()` lists the tracks with their language.
-2. `stream_sub_ext.c` `_materialize_manifest_subtitles()` asks `hls_stream_write_subtitle()` to
+1. `adaptive_stream_subtitles()` lists the tracks with their language.
+2. `stream_sub_ext.c` `_materialize_manifest_subtitles()` asks `adaptive_stream_write_subtitle()` to
    write each one as `<video name>.<lang>.vtt` in a directory of its own
    (`.manifest-subs-XXXXXX`, beside the subtitle directory the app gave), on the subtitle discovery worker. Times start
    at the media start (`X-TIMESTAMP-MAP` is applied), TTML and MP4 text become WebVTT.
 3. The directory is one more search root of `stream_sub_ext.c`, so the files are found, named,
    selected and delayed like any `.vtt` file, and parsed by `subtitle_vtt.c`.
-4. `stream_sub_ext_manifest_cleanup()` removes the directory with the stream.
+4. `stream_sub_ext_manifest_cleanup()` removes the directory with the stream. If the app is killed
+   before that, the next stream removes the `.manifest-subs-*` directories nobody has written to for
+   three days when it makes its own.
 
 `sub_vtt_cue_to_ass()` (`sub_text.c`) is the only converter of WebVTT cue text: `subtitle_vtt.c` calls
 it for every cue, from a manifest or a user file. It turns the cue settings (`line`, `position`,
@@ -83,7 +85,7 @@ Not read: live manifests, TTML timing with `seq` containers or `smpte` time base
 
 - `FFMPEG:` lines in the log tell if the fetcher is used (and why not), and how many qualities and
   audio languages are offered.
-- `HLS fetch:` lines (FFmpeg log) tell the qualities, the switches and the errors of the fetcher.
+- `Adaptive fetch:` lines (FFmpeg log) tell the qualities, the switches and the errors of the fetcher.
 - `SUB_EXT:` lines (subtitle debug level) tell which manifest subtitles were written.
 - The threads are named `hls fetch` and `manifest sub` in the thread list (`apthread_print_list`).
 

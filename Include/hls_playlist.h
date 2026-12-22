@@ -116,7 +116,7 @@ typedef struct {
 // A quality the segment fetcher can play, as the app is told of it
 typedef struct {
 	int     width, height;      // 0 when the playlist does not tell
-	int64_t bandwidth;          // BANDWIDTH, what HLS_FETCH_PARAMS.fixed_bandwidth is compared with
+	int64_t bandwidth;          // BANDWIDTH, what ADAPTIVE_FETCH_PARAMS.fixed_bandwidth is compared with
 	int     codec;              // 1 H.264, 2 HEVC, 0 unknown
 } HLS_QUALITY;
 

@@ -23,7 +23,7 @@
 #include <libavutil/dict.h>
 #include <libavutil/mem.h>
 
-#include "hls_stream.h"
+#include "adaptive_stream.h"
 #include "stream_manifest.h"
 #include "manifest_subtitles.h"
 
@@ -32,11 +32,11 @@ typedef struct {
 	int              track;
 } TrackRef;
 
-struct HLS_STREAM {
-	HLS_FETCH       *v, *a;          // a: the audio kept in files of its own, if any
+struct ADAPTIVE_STREAM {
+	ADAPTIVE_FETCH       *v, *a;          // a: the audio kept in files of its own, if any
 	STREAM_MANIFEST *manifest;
 	TrackRef         ref[MANIFEST_TRACKS];
-	HLS_FETCH_PARAMS params;
+	ADAPTIVE_FETCH_PARAMS params;
 
 	AVFormatContext *vctx, *actx;    // the demuxers of the first segments
 	AVFormatContext *all;            // what the parser sees, with a
@@ -71,7 +71,7 @@ static int is_playlist( const char *url )
 	return url && strcasestr( url, ".m3u8" );
 }
 
-static void keep_subs( HLS_STREAM *s, SUB_SOURCE *subs, int nb )
+static void keep_subs( ADAPTIVE_STREAM *s, SUB_SOURCE *subs, int nb )
 {
 	s->subs = subs;
 	s->nb_subs = nb;
@@ -81,9 +81,9 @@ static void keep_subs( HLS_STREAM *s, SUB_SOURCE *subs, int nb )
 		s->params.http = s->sub_http;
 }
 
-HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, const char **why_not )
+ADAPTIVE_STREAM *adaptive_stream_open( const char *url, const ADAPTIVE_FETCH_PARAMS *params, const char **why_not )
 {
-	HLS_STREAM *s = av_mallocz( sizeof(*s) );
+	ADAPTIVE_STREAM *s = av_mallocz( sizeof(*s) );
 	STREAM_MANIFEST_IO io;
 	int kind = stream_manifest_kind( url );
 	SUB_SOURCE *sources = NULL;
@@ -117,13 +117,13 @@ HLS_STREAM *hls_stream_open( const char *url, const HLS_FETCH_PARAMS *params, co
 				*why_not = "a quality is chosen";
 			return NULL;
 		}
-		s->v = hls_fetch_open( url, params, why_not );
+		s->v = adaptive_fetch_open( url, params, why_not );
 		if( !s->v ) {
 			av_free( s );
 			sub_sources_free( sources, nb_sources );
 			return NULL;
 		}
-		if( !hls_fetch_is_live( s->v ) )
+		if( !adaptive_fetch_is_live( s->v ) )
 			keep_subs( s, sources, nb_sources );
 		else
 			sub_sources_free( sources, nb_sources );
@@ -142,7 +142,7 @@ manifest:
 	{
 		STREAM_MANIFEST *m = s->manifest;
 		int primary = m->tracks[MANIFEST_VIDEO] ? MANIFEST_VIDEO : MANIFEST_AUDIO;
-		HLS_FETCH_SOURCE src;
+		ADAPTIVE_FETCH_SOURCE src;
 
 		memset( &src, 0, sizeof(src) );
 		s->ref[primary].m = m;
@@ -153,7 +153,7 @@ manifest:
 		src.opaque = &s->ref[primary];
 		src.audio = primary == MANIFEST_AUDIO;
 		src.start_ms = -1;
-		s->v = hls_fetch_open_source( &src, params, why_not );
+		s->v = adaptive_fetch_open_source( &src, params, why_not );
 		if( !s->v )
 			goto fail;
 		if( primary == MANIFEST_VIDEO && m->tracks[MANIFEST_AUDIO] ) {
@@ -163,13 +163,13 @@ manifest:
 			src.opaque = &s->ref[MANIFEST_AUDIO];
 			src.audio = 1;
 			// a live stream starts where the video does
-			src.start_ms = hls_fetch_is_live( s->v ) ? hls_fetch_start_ms( s->v ) : -1;
-			s->a = hls_fetch_open_source( &src, params, why_not );
+			src.start_ms = adaptive_fetch_is_live( s->v ) ? adaptive_fetch_start_ms( s->v ) : -1;
+			s->a = adaptive_fetch_open_source( &src, params, why_not );
 			if( !s->a )
 				goto fail;
 		}
 	}
-	if( kind == 3 && !hls_fetch_is_live( s->v ) ) {
+	if( kind == 3 && !adaptive_fetch_is_live( s->v ) ) {
 		keep_subs( s, sources, nb_sources );
 	} else if( kind == 1 && !s->manifest->live ) {
 		// the manifest's own list goes to the stream
@@ -182,7 +182,7 @@ manifest:
 	return s;
 fail:
 	sub_sources_free( sources, nb_sources );
-	hls_stream_close( &s );
+	adaptive_stream_close( &s );
 	return NULL;
 }
 
@@ -216,7 +216,7 @@ static int copy_stream( AVFormatContext *to, const AVStream *from )
 	return av_dict_copy( &st->metadata, from->metadata, 0 );
 }
 
-static int open_second( HLS_STREAM *s, AVFormatContext *proto )
+static int open_second( ADAPTIVE_STREAM *s, AVFormatContext *proto )
 {
 	AVDictionary *opts = NULL;
 	int ret;
@@ -225,23 +225,23 @@ static int open_second( HLS_STREAM *s, AVFormatContext *proto )
 	if( !s->actx )
 		return AVERROR(ENOMEM);
 	s->actx->interrupt_callback = proto->interrupt_callback;
-	ret = hls_fetch_open_input( s->a, &s->actx, &opts );
+	ret = adaptive_fetch_open_input( s->a, &s->actx, &opts );
 	av_dict_free( &opts );
 	if( ret < 0 )
 		return ret;
 	return avformat_find_stream_info( s->actx, NULL );
 }
 
-int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **options )
+int adaptive_stream_open_input( ADAPTIVE_STREAM *s, AVFormatContext **fmt, AVDictionary **options )
 {
 	AVFormatContext *all;
 	unsigned i;
 	int ret;
 
 	if( !s->a )
-		return hls_fetch_open_input( s->v, fmt, options );
+		return adaptive_fetch_open_input( s->v, fmt, options );
 	s->vctx = *fmt;
-	ret = hls_fetch_open_input( s->v, &s->vctx, options );
+	ret = adaptive_fetch_open_input( s->v, &s->vctx, options );
 	if( ret < 0 ) {
 		*fmt = NULL;
 		s->vctx = NULL;
@@ -255,7 +255,7 @@ int hls_stream_open_input( HLS_STREAM *s, AVFormatContext **fmt, AVDictionary **
 	if( ret < 0 )
 		return ret;
 	// the parser gets one context with the streams of both. It has no demuxer of its own: what it
-	// reads comes from hls_stream_read().
+	// reads comes from adaptive_stream_read().
 	all = avformat_alloc_context();
 	if( !all )
 		return AVERROR(ENOMEM);
@@ -309,12 +309,12 @@ fail:
 	return ret;
 }
 
-int hls_stream_qualities( const HLS_STREAM *s, HLS_QUALITY *out, int max )
+int adaptive_stream_qualities( const ADAPTIVE_STREAM *s, HLS_QUALITY *out, int max )
 {
-	return s->v ? hls_fetch_qualities( s->v, out, max ) : 0;
+	return s->v ? adaptive_fetch_qualities( s->v, out, max ) : 0;
 }
 
-int hls_stream_audio_choices( const HLS_STREAM *s, const char **languages, const char **names, int max )
+int adaptive_stream_audio_choices( const ADAPTIVE_STREAM *s, const char **languages, const char **names, int max )
 {
 	int i, n = s->manifest ? s->manifest->nb_audio_choices : 0;
 
@@ -325,7 +325,7 @@ int hls_stream_audio_choices( const HLS_STREAM *s, const char **languages, const
 	return i;
 }
 
-int hls_stream_subtitles( const HLS_STREAM *s, const char **languages, int max )
+int adaptive_stream_subtitles( const ADAPTIVE_STREAM *s, const char **languages, int max )
 {
 	int i;
 
@@ -334,19 +334,19 @@ int hls_stream_subtitles( const HLS_STREAM *s, const char **languages, int max )
 	return s->nb_subs;
 }
 
-int hls_stream_write_subtitle( HLS_STREAM *s, int index, int64_t media_start_ms, const char *path )
+int adaptive_stream_write_subtitle( ADAPTIVE_STREAM *s, int index, int64_t media_start_ms, const char *path )
 {
 	if( index < 0 || index >= s->nb_subs )
 		return -1;
 	return sub_source_write( &s->subs[index], s->sub_http, s->params.interrupt, s->params.opaque, media_start_ms, path );
 }
 
-int hls_stream_probed( const HLS_STREAM *s )
+int adaptive_stream_probed( const ADAPTIVE_STREAM *s )
 {
 	return s->probed;
 }
 
-void hls_stream_close_input( HLS_STREAM *s, AVFormatContext **fmt )
+void adaptive_stream_close_input( ADAPTIVE_STREAM *s, AVFormatContext **fmt )
 {
 	if( !*fmt )
 		return;
@@ -364,13 +364,13 @@ void hls_stream_close_input( HLS_STREAM *s, AVFormatContext **fmt )
 
 // Fills the next packet of the video side or the audio side. 0 when there is one or nothing more
 // is coming, an error to give up.
-static int fill_video( HLS_STREAM *s )
+static int fill_video( ADAPTIVE_STREAM *s )
 {
 	int ret;
 
 	if( s->has_v || s->done_v )
 		return 0;
-	ret = hls_fetch_read( s->v, s->vp );
+	ret = adaptive_fetch_read( s->v, s->vp );
 	if( ret == AVERROR_EOF ) {
 		s->done_v = 1;
 		return 0;
@@ -381,10 +381,10 @@ static int fill_video( HLS_STREAM *s )
 	return 0;
 }
 
-static int fill_audio( HLS_STREAM *s )
+static int fill_audio( ADAPTIVE_STREAM *s )
 {
 	while( !s->has_a && !s->done_a ) {
-		int ret = hls_fetch_read( s->a, s->ap );
+		int ret = adaptive_fetch_read( s->a, s->ap );
 		if( ret < 0 ) {
 			if( ret == AVERROR_EXIT )
 				return ret;
@@ -408,12 +408,12 @@ static int fill_audio( HLS_STREAM *s )
 	return 0;
 }
 
-int hls_stream_read( HLS_STREAM *s, AVPacket *packet )
+int adaptive_stream_read( ADAPTIVE_STREAM *s, AVPacket *packet )
 {
 	int ret;
 
 	if( !s->probed )
-		return hls_fetch_read( s->v, packet );
+		return adaptive_fetch_read( s->v, packet );
 	ret = fill_video( s );
 	if( ret < 0 )
 		return ret;
@@ -448,9 +448,9 @@ give_audio:
 	return 0;
 }
 
-int hls_stream_seek( HLS_STREAM *s, int64_t ts_us )
+int adaptive_stream_seek( ADAPTIVE_STREAM *s, int64_t ts_us )
 {
-	int ret = hls_fetch_seek( s->v, ts_us );
+	int ret = adaptive_fetch_seek( s->v, ts_us );
 
 	if( ret < 0 || !s->a )
 		return ret;
@@ -461,27 +461,27 @@ int hls_stream_seek( HLS_STREAM *s, int64_t ts_us )
 	s->has_v = s->has_a = s->done_v = s->done_a = 0;
 	s->floor_us = AV_NOPTS_VALUE;
 	s->need_floor = 1;
-	return hls_fetch_seek( s->a, ts_us );
+	return adaptive_fetch_seek( s->a, ts_us );
 }
 
-int64_t hls_stream_duration_ms( const HLS_STREAM *s )
+int64_t adaptive_stream_duration_ms( const ADAPTIVE_STREAM *s )
 {
-	return hls_fetch_duration_ms( s->v );
+	return adaptive_fetch_duration_ms( s->v );
 }
 
-int hls_stream_is_live( const HLS_STREAM *s )
+int adaptive_stream_is_live( const ADAPTIVE_STREAM *s )
 {
-	return hls_fetch_is_live( s->v );
+	return adaptive_fetch_is_live( s->v );
 }
 
-int hls_stream_switches( const HLS_STREAM *s )
+int adaptive_stream_switches( const ADAPTIVE_STREAM *s )
 {
-	return hls_fetch_switches( s->v );
+	return adaptive_fetch_switches( s->v );
 }
 
-void hls_stream_close( HLS_STREAM **ps )
+void adaptive_stream_close( ADAPTIVE_STREAM **ps )
 {
-	HLS_STREAM *s = *ps;
+	ADAPTIVE_STREAM *s = *ps;
 
 	if( !s )
 		return;
@@ -489,8 +489,8 @@ void hls_stream_close( HLS_STREAM **ps )
 	// demuxers still open here (a failed open) go before the fetchers they read from
 	avformat_close_input( &s->vctx );
 	avformat_close_input( &s->actx );
-	hls_fetch_close( &s->v );
-	hls_fetch_close( &s->a );
+	adaptive_fetch_close( &s->v );
+	adaptive_fetch_close( &s->a );
 	av_packet_free( &s->vp );
 	av_packet_free( &s->ap );
 	stream_manifest_free( s->manifest );

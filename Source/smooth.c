@@ -29,7 +29,7 @@
 
 #include <libavutil/mem.h>
 
-#include "hls_fetch.h"
+#include "adaptive_fetch.h"
 #include "xml_tree.h"
 #include "stream_manifest.h"
 

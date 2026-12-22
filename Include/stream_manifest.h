@@ -47,7 +47,7 @@ struct STREAM_MANIFEST {
 	int         nb_subs;
 	// The segments of a quality of a track, a new object. force: reload a live manifest
 	HLS_MEDIA *(*load)( STREAM_MANIFEST *m, int track, int variant, int force );
-	// Work needed on a downloaded segment, optional (see HLS_FETCH_SOURCE)
+	// Work needed on a downloaded segment, optional (see ADAPTIVE_FETCH_SOURCE)
 	int       (*filter)( STREAM_MANIFEST *m, int track, int variant, const HLS_SEGMENT *segment, uint8_t **data, size_t *size );
 	void      (*destroy)( STREAM_MANIFEST *m );
 	void       *priv;

@@ -148,10 +148,10 @@ CSRC_STREAM_PARSER = \
 	stream_parser.c \
 	stream_parser_ffmpeg.c \
 	dash.c \
-	hls_fetch.c \
+	adaptive_fetch.c \
 	hls_params.c \
 	hls_playlist.c \
-	hls_stream.c \
+	adaptive_stream.c \
 	manifest_subtitles.c \
 	xml_tree.c \
 	smooth.c \

@@ -18,6 +18,7 @@
 // the byte source that feeds a demuxer with the segments of one quality, and the reader that
 // moves from one demuxer to the next at a segment boundary.
 
+#include "athread.h"
 #include "hls_fetch.h"
 #include "hls_params.h"
 #include "hls_playlist.h"
@@ -2001,7 +2002,7 @@ static HLS_FETCH *fetch_start( HLS_FETCH *f, int max_height, const char **why_no
 	logf_( AV_LOG_INFO, "HLS fetch: %d %s, starting at %dp %lld bit/s, %s\n", f->nb_rungs,
 		f->audio ? "audio qualities" : "qualities", f->rungs[f->rung].height,
 		(long long)f->rungs[f->rung].bandwidth, f->ll ? "low latency live" : f->live ? "live" : "on demand" );
-	if( pthread_create( &f->thread, NULL, download_thread, f ) )
+	if( apthread_create( &f->thread, NULL, download_thread, f, "hls fetch" ) )
 		return fail( f, why_not, "error" );
 	f->thread_started = 1;
 	return f;
@@ -2073,7 +2074,7 @@ void hls_fetch_close( HLS_FETCH **pf )
 	pthread_cond_broadcast( &f->cond );
 	pthread_mutex_unlock( &f->mutex );
 	if( f->thread_started )
-		pthread_join( f->thread, NULL );
+		apthread_join( f->thread, NULL );
 	close_ctx( f );
 	clear_seek( f );
 	// the first demuxer is closed by whoever opened it, before this

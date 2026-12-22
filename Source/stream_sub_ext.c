@@ -1063,6 +1063,7 @@ static void _materialize_manifest_subtitles( STREAM *s )
 	dir = mkdtemp( tmpl ) ? tmpl : NULL;
 	afree( base );
 	if( !dir ) {
+serprintf( "SUB_EXT: cannot create the directory for the manifest subtitles\n" );
 		afree( tmpl );
 		afree( name );
 		return;
@@ -1091,11 +1092,16 @@ static void _materialize_manifest_subtitles( STREAM *s )
 			sprintf( path, "%s/%s.%s.vtt", dir, name, code );
 		else
 			sprintf( path, "%s/%s.%d.vtt", dir, name, i + 1 );
-		if( s->manifest_sub_write( s->manifest_sub_ctx, i, s->manifest_sub_start_ms, path ) == 0 )
+		if( s->manifest_sub_write( s->manifest_sub_ctx, i, s->manifest_sub_start_ms, path ) == 0 ) {
 			written++;
+DBG serprintf( "SUB_EXT: manifest subtitle %d (%s) written to %s\n", i, lang ? lang : "?", path );
+		} else {
+DBG serprintf( "SUB_EXT: manifest subtitle %d (%s) not available\n", i, lang ? lang : "?" );
+		}
 		afree( path );
 	}
 	afree( name );
+DBG serprintf( "SUB_EXT: %d of %d manifest subtitles written\n", written, s->manifest_sub_count );
 	if( !written )
 		stream_sub_ext_manifest_cleanup( s );
 }

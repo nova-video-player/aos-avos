@@ -151,7 +151,8 @@ CSRC_STREAM_PARSER = \
 	hls_fetch.c \
 	hls_params.c \
 	hls_playlist.c \
-	hls_stream.c manifest_subtitles.c sub_text.c \
+	hls_stream.c \
+	manifest_subtitles.c \
 	xml_tree.c \
 	smooth.c \
 	stream_manifest.c \
@@ -171,6 +172,7 @@ CSRC_STREAM_SUB = \
 	stream_subtitle.c stream_sub_ext.c \
 	subtitle_formats.c subtitle_ssa.c subtitle_srt.c subtitle_smi.c subtitle_sub.c subtitle_idx.c \
 	subtitle_mpl2.c subtitle_vtt.c subtitle_pgs.c sub_format_ssa.c sub_format_srt.c sub_format_gfx.c \
+	sub_text.c \
 	font_name_parser.c
 
 CSRC_AUDIO = \

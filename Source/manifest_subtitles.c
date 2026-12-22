@@ -24,6 +24,7 @@
 
 #include <libavutil/mem.h>
 
+#include "athread.h"
 #include "hls_fetch.h"
 #include "hls_playlist.h"
 #include "sub_text.h"
@@ -1116,11 +1117,11 @@ static int run_workers( SUB_TRACK *t )
 	int i, started = 0;
 
 	for( i = 0; i < WORKERS && i < t->nb_segments; i++ ) {
-		if( pthread_create( &thread[started], NULL, worker, t ) == 0 )
+		if( apthread_create( &thread[started], NULL, worker, t, "manifest sub" ) == 0 )
 			started++;
 	}
 	for( i = 0; i < started; i++ )
-		pthread_join( thread[i], NULL );
+		apthread_join( thread[i], NULL );
 	return started > 0 && t->nb > 0;
 }
 

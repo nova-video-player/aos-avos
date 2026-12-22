@@ -1,0 +1,97 @@
+# Adaptive network streams (HLS, DASH, Smooth Streaming)
+
+This document describes how the engine plays adaptive streams from the network: where it plugs into
+the stream parser, what it reports to the app, which options the app can give, and how the manifest
+subtitles reach the subtitle pipeline.
+
+## Where it plugs in
+
+`stream_parser_ffmpeg.c` `_open()` first tries `_open_hls_fetch()`. The segment fetcher plays:
+
+- HLS master playlists in automatic quality (also a chosen audio language),
+- DASH manifests (`.mpd`), and
+- Smooth Streaming manifests (`.ism/Manifest`).
+
+Everything else (a media playlist without a master, encrypted segments, discontinuities, a quality
+chosen by the user on plain HLS, other DASH manifests, live HLS with separate audio) stays with
+FFmpeg's demuxers, with no adaptive switching. The reason is logged: `FFMPEG: segment fetcher not
+used: <why>`. The fetcher can be turned off with the debug parameter `ffhf`.
+
+| File | Role |
+|---|---|
+| `hls_fetch.c`, `hls_playlist.c`, `hls_params.c` | The fetcher: playlists, a download thread that queues complete segments, measuring, quality switching, live and low latency reloading, seeking. Also gives FFmpeg a custom input (`hls_fetch_open_input`) that reads the queued segments. |
+| `stream_manifest.c` | The common description of a manifest (qualities, segments, live, audio and subtitle lists), and the HLS master with separate audio. |
+| `dash.c`, `smooth.c`, `xml_tree.c` | DASH and Smooth manifests, read with libxml2 into a small tree. |
+| `hls_stream.c` | One stream made of two fetchers (video qualities and the chosen audio), read by packet time, and the entry points the parser calls. |
+| `manifest_subtitles.c`, `sub_text.c` | The subtitle tracks of a manifest, and the conversion of WebVTT cue text to ASS (see below). |
+
+## What the engine reports to the app
+
+The qualities and the audio languages of the manifest go to the app with the other track metadata:
+`_stream_choices()` fills `AV_PROPERTIES` (`variants`/`variant[]`, `audio_alts`/`audio_alt[]`), and
+`avos_mp_fillmetadata()` writes them with the keys of `public/avos_mp_metadata.h`.
+
+| Key | Content |
+|---|---|
+| `NB_STREAM_VARIANT` (9003) | Number of qualities, best first. |
+| `STREAM_VARIANT` (40000) + `i * 4` + field | Field 0 width, 1 height, 2 bandwidth (the `BANDWIDTH` of the manifest, bit/s), 3 codec family (0 unknown, 1 H.264, 2 HEVC). |
+| `NB_AUDIO_ALTERNATIVE` (9004) | Number of audio languages, in the order `extra_audio_track` counts them. |
+| `AUDIO_ALTERNATIVE` (41000) + `i * 2` + field | Field 0 language (string), 1 name (string). |
+
+They are only present while the fetcher reads the manifest (so not when FFmpeg's demuxer plays a
+fixed quality); the app keeps what it received. The app does not read the manifest itself.
+
+## Options from the app
+
+The app passes them in the extra list of the video source (`extra_*` entries, which are not sent as
+HTTP headers):
+
+| Option | Meaning |
+|---|---|
+| `extra_hls_max_height` | Preferred maximum height in automatic quality (default: 1080, 0 for no limit). |
+| `extra_hls_bandwidth`, `extra_hls_height` | Play one quality only: the `BANDWIDTH` (and height) reported above. |
+| `extra_audio_track` | The audio language to play, from 1, in the reported order. Chosen when opening; there is no switching while playing. |
+
+## Subtitles of a manifest
+
+The subtitle tracks of a manifest (HLS `EXT-X-MEDIA` of type `SUBTITLES` in WebVTT, as a file or as
+the segments of an on demand playlist, also fragmented MP4 with `EXT-X-MAP`; DASH text sets that are
+a `.vtt` or TTML file, or segments in MP4 `wvtt`/`stpp` or TTML of a static presentation) take the
+path of external subtitle files, so everything the user can do with those works for them:
+
+1. `hls_stream_subtitles()` lists the tracks with their language.
+2. `stream_sub_ext.c` `_materialize_manifest_subtitles()` asks `hls_stream_write_subtitle()` to
+   write each one as `<video name>.<lang>.vtt` in a directory of its own
+   (`.manifest-subs-XXXXXX`, beside the subtitle directory the app gave), on the subtitle discovery worker. Times start
+   at the media start (`X-TIMESTAMP-MAP` is applied), TTML and MP4 text become WebVTT.
+3. The directory is one more search root of `stream_sub_ext.c`, so the files are found, named,
+   selected and delayed like any `.vtt` file, and parsed by `subtitle_vtt.c`.
+4. `stream_sub_ext_manifest_cleanup()` removes the directory with the stream.
+
+`sub_vtt_cue_to_ass()` (`sub_text.c`) is the only converter of WebVTT cue text: `subtitle_vtt.c` calls
+it for every cue, from a manifest or a user file. It turns the cue settings (`line`, `position`,
+`align`) into `{\an1..9}` and `<b>`, `<i>`, `<u>`, `<c.color>` into `{\b1}`, `{\i1}`, `{\u1}`,
+`{\c&HBBGGRR&}` blocks, decodes entities, writes `<v Name>` as `Name: ` and replaces literal braces
+by full width ones. TTML colours, which WebVTT has no tag for, are written as ASS blocks that pass
+through unchanged. The blocks are override tags, so the user's own subtitle style settings still
+apply.
+
+Not read: live manifests, TTML timing with `seq` containers or `smpte` time base, byte range or
+`sidx` text segments, non-fragmented MP4 text, Smooth Streaming text.
+
+## Debugging
+
+- `FFMPEG:` lines in the log tell if the fetcher is used (and why not), and how many qualities and
+  audio languages are offered.
+- `HLS fetch:` lines (FFmpeg log) tell the qualities, the switches and the errors of the fetcher.
+- `SUB_EXT:` lines (subtitle debug level) tell which manifest subtitles were written.
+- The threads are named `hls fetch` and `manifest sub` in the thread list (`apthread_print_list`).
+
+## Tests
+
+`test/replay/video/` has host tests built with an FFmpeg install (`FFMPEG_PREFIX`):
+
+- `test_hls_playlist.py`: playlist parsing, the quality list reported to the app, ladders.
+- `test_stream_manifests.py`: DASH and Smooth manifests (timelines, templates, languages, live, low
+  latency) against a local HTTP server.
+- `test_manifest_subtitles.py`: the subtitle readers and the converter to ASS.

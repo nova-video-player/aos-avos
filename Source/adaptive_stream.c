@@ -153,6 +153,7 @@ manifest:
 		src.opaque = &s->ref[primary];
 		src.audio = primary == MANIFEST_AUDIO;
 		src.start_ms = -1;
+		src.start_seq = -1;
 		s->v = adaptive_fetch_open_source( &src, params, why_not );
 		if( !s->v )
 			goto fail;
@@ -164,6 +165,8 @@ manifest:
 			src.audio = 1;
 			// a live stream starts where the video does
 			src.start_ms = adaptive_fetch_is_live( s->v ) ? adaptive_fetch_start_ms( s->v ) : -1;
+			if( m->sequence_aligned && adaptive_fetch_is_live( s->v ) )
+				src.start_seq = adaptive_fetch_start_seq( s->v, &src.start_duration_ms );
 			s->a = adaptive_fetch_open_source( &src, params, why_not );
 			if( !s->a )
 				goto fail;

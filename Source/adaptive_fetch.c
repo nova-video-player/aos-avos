@@ -144,6 +144,8 @@ struct ADAPTIVE_FETCH {
 	int64_t          probe_block_until;
 	int              probe_backoff_ms;
 	int              positioned;    // live: next_seq is set
+	int64_t          first_seq_live;// live: media sequence number of the first segment, -1 when not live
+	int              first_duration_ms;
 	int              rung;          // quality of the segments being downloaded
 	int              ref_rung;      // quality whose playlist is always loaded, for positions
 
@@ -556,10 +558,23 @@ static void note_switch( ADAPTIVE_FETCH *f, int to, const char *why, int held )
 
 // The segment a live stream starts with: the one holding start_ms when given, else the one
 // LIVE_EDGE_SEGMENTS from the end.
-static int live_start_index( const HLS_MEDIA *media, int64_t start_ms )
+static int live_start_index( const HLS_MEDIA *media, const ADAPTIVE_FETCH_SOURCE *source )
 {
+	int64_t start_ms = source ? source->start_ms : -1;
 	int i;
-	if( start_ms >= 0 ) {
+
+	if( source && source->start_seq >= 0 ) {
+		// another track of the stream started with this segment: the same one, when it is there and as long
+		for( i = 0; i < media->nb_segments; i++ ) {
+			if( media->segments[i].seq == source->start_seq ) {
+				int diff = abs( media->segments[i].duration_ms - source->start_duration_ms );
+				if( source->start_duration_ms <= 0 || diff * 5 <= source->start_duration_ms )
+					return i;
+				break;
+			}
+		}
+	}
+	if( start_ms >= 0 && !(source && source->start_seq >= 0) ) {
 		for( i = 0; i < media->nb_segments; i++ ) {
 			if( media->segments[i].time_ms + media->segments[i].duration_ms > start_ms )
 				return i;
@@ -594,7 +609,7 @@ static int find_segment( ADAPTIVE_FETCH *f, int r, int64_t *start_ms )
 		return f->live && !media->ended ? -1 : -2;
 	if( f->live ) {
 		if( !f->positioned ) {
-			int k = live_start_index( media, f->source.start_ms );
+			int k = live_start_index( media, &f->source );
 			f->next_seq = media->segments[k].seq;
 			f->positioned = 1;
 		}
@@ -603,7 +618,7 @@ static int find_segment( ADAPTIVE_FETCH *f, int r, int64_t *start_ms )
 				media->live_edge_ms - media->segments[i].time_ms > media->latency_ms + LL_MAX_LAG_SEGMENTS * (int64_t)media->target_ms ) {
 			logf_( AV_LOG_WARNING, "Adaptive fetch: %lld ms behind the live edge, skipping ahead\n",
 				(long long)(media->live_edge_ms - media->segments[i].time_ms) );
-			f->next_seq = media->segments[live_start_index( media, -1 )].seq;
+			f->next_seq = media->segments[live_start_index( media, NULL )].seq;
 			for( i = 0; i < media->nb_segments && media->segments[i].seq < f->next_seq; i++ ) ;
 		}
 		if( i < media->nb_segments && i == 0 && media->segments[0].seq > f->next_seq )
@@ -1933,6 +1948,8 @@ static ADAPTIVE_FETCH *fetch_alloc( const ADAPTIVE_FETCH_PARAMS *params )
 	f->params = *params;
 	f->seek_us = AV_NOPTS_VALUE;
 	f->source.start_ms = -1;
+	f->source.start_seq = -1;
+	f->first_seq_live = -1;
 	f->min_rungs = 2;
 	av_dict_copy( &f->http, params->http, 0 );
 	pthread_mutex_init( &f->mutex, NULL );
@@ -1985,24 +2002,26 @@ static ADAPTIVE_FETCH *fetch_start( ADAPTIVE_FETCH *f, int max_height, const cha
 		if( f->up_buffer_ms > UP_BUFFER_MS )
 			f->up_buffer_ms = UP_BUFFER_MS;
 	} else if( f->live && media->progressive ) {
-		int k = live_start_index( media, f->source.start_ms );
+		int k = live_start_index( media, &f->source );
 		f->next_seq = media->segments[k].seq;
 		f->positioned = 1;
 		f->first_ms = media->segments[k].time_ms;
 		f->up_buffer_ms = media->latency_ms < LL_MIN_UP_BUFFER_MS ? media->latency_ms : LL_MIN_UP_BUFFER_MS;
 	} else if( f->live ) {
 		// the position is fixed now so that another track can start at the same place
-		int k = live_start_index( media, f->source.start_ms );
+		int k = live_start_index( media, &f->source );
 		f->next_seq = media->segments[k].seq;
 		f->positioned = 1;
 		f->first_ms = media->segments[k].time_ms;
+		f->first_seq_live = media->segments[k].seq;
+		f->first_duration_ms = media->segments[k].duration_ms;
 	}
 	f->last_switch = now_ms();
 	f->up_wait = UP_WAIT_MS;
 	logf_( AV_LOG_INFO, "Adaptive fetch: %d %s, starting at %dp %lld bit/s, %s\n", f->nb_rungs,
 		f->audio ? "audio qualities" : "qualities", f->rungs[f->rung].height,
 		(long long)f->rungs[f->rung].bandwidth, f->ll ? "low latency live" : f->live ? "live" : "on demand" );
-	if( apthread_create( &f->thread, NULL, download_thread, f, "hls fetch" ) )
+	if( apthread_create( &f->thread, NULL, download_thread, f, "adaptive fetch" ) )
 		return fail( f, why_not, "error" );
 	f->thread_started = 1;
 	return f;
@@ -2058,6 +2077,13 @@ ADAPTIVE_FETCH *adaptive_fetch_open_source( const ADAPTIVE_FETCH_SOURCE *source,
 int64_t adaptive_fetch_start_ms( const ADAPTIVE_FETCH *f )
 {
 	return f->first_ms;
+}
+
+int64_t adaptive_fetch_start_seq( const ADAPTIVE_FETCH *f, int *duration_ms )
+{
+	if( duration_ms )
+		*duration_ms = f->first_duration_ms;
+	return f->first_seq_live;
 }
 
 void adaptive_fetch_close( ADAPTIVE_FETCH **pf )

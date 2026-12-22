@@ -238,8 +238,8 @@ STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *i
 		}
 		sm->nb_audio_choices = n;
 	}
-	// The video and the audio of a live stream would have to start together: the playlists are not
-	// numbered on one timeline, so those stay with FFmpeg's demuxer.
+	// The media sequence numbers of the playlists of one stream are the same on the usual origins: the
+	// audio then starts with the segment the video does (the fetcher checks that it is as long)
 	probe = hls_load( sm, MANIFEST_VIDEO, 0, 0 );
 	if( !probe ) {
 		why = "error";
@@ -248,13 +248,8 @@ STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *i
 		goto fail;
 	}
 	sm->live = !probe->ended;
+	sm->sequence_aligned = 1;
 	hls_media_free( probe );
-	if( sm->live ) {
-		why = "live stream with separate audio";
-		stream_manifest_free( sm );
-		sm = NULL;
-		goto fail;
-	}
 	hls_master_free( master );
 	av_free( text );
 	free( final_url );

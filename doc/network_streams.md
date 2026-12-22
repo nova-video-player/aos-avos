@@ -13,7 +13,7 @@ subtitles reach the subtitle pipeline.
 - Smooth Streaming manifests (`.ism/Manifest`).
 
 Everything else (a media playlist without a master, encrypted segments, discontinuities, a quality
-chosen by the user on plain HLS, other DASH manifests, live HLS with separate audio) stays with
+chosen by the user on plain HLS, other DASH manifests) stays with
 FFmpeg's demuxers, with no adaptive switching. The reason is logged: `FFMPEG: segment fetcher not
 used: <why>`. The fetcher can be turned off with the debug parameter `ffhf`.
 
@@ -24,6 +24,15 @@ used: <why>`. The fetcher can be turned off with the debug parameter `ffhf`.
 | `dash.c`, `smooth.c`, `xml_tree.c` | DASH and Smooth manifests, read with libxml2 into a small tree. |
 | `adaptive_stream.c` | One stream made of two fetchers (video qualities and the chosen audio), read by packet time, and the entry points the parser calls. |
 | `manifest_subtitles.c`, `sub_text.c` | The subtitle tracks of a manifest, and the conversion of WebVTT cue text to ASS (see below). |
+
+## Separate audio
+
+A master playlist with audio renditions, DASH audio sets and Smooth audio streams are played by two
+fetchers (`adaptive_stream.c`): one for the video qualities, one for the audio language (one quality, no
+switching), read as one stream by packet time. A live stream starts the audio where the video starts: for
+DASH at the same time, for HLS with the segment of the same media sequence number
+(`STREAM_MANIFEST.sequence_aligned`; the fetcher uses it when the audio playlist has that segment and it is
+about as long, else the audio starts near its own live edge).
 
 ## What the engine reports to the app
 

@@ -89,6 +89,25 @@ ISM = '''<?xml version="1.0"?>
 </StreamIndex>
 </SmoothStreamingMedia>'''
 
+HLS_MASTER = '''#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Castellano",LANGUAGE="es",URI="es.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="a"
+v.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="a"
+v1.m3u8
+'''
+
+
+def hls_media(sequence, count, ended):
+    lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:4', '#EXT-X-MEDIA-SEQUENCE:%d' % sequence]
+    for i in range(count):
+        lines += ['#EXTINF:4.000,', 's%d.m4s' % (sequence + i)]
+    if ended:
+        lines.append('#EXT-X-ENDLIST')
+    return '\n'.join(lines) + '\n'
+
+
 C_TEST = r'''
 #include "stream_manifest.h"
 #include "xml_tree.h"
@@ -107,7 +126,7 @@ static void dump( STREAM_MANIFEST *m )
 				m->subs[i].nb_segments ? m->subs[i].segments[0] : "-", m->subs[i].url);
 	for( int i = 0; i < m->nb_audio_choices; i++ )
 		printf("choice %d %s %s\n", i + 1, m->audio_choices[i].language ? m->audio_choices[i].language : "-", m->audio_choices[i].name ? m->audio_choices[i].name : "-");
-	printf("live %d audio_language %s title %s\n", m->live, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
+	printf("live %d aligned %d audio_language %s title %s\n", m->live, m->sequence_aligned, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
 	for( t = 0; t < MANIFEST_TRACKS; t++ ) {
 		if( !m->tracks[t] ) { printf("track %d none\n", t); continue; }
 		for( v = 0; v < m->tracks[t]->nb_variants; v++ ) {
@@ -154,7 +173,8 @@ int main( int argc, char **argv )
 		stream_manifest_kind( "http://h/v.m3u8" ) == 0 && stream_manifest_kind( "http://h/a.mpd.txt" ) == 0 &&
 		stream_manifest_kind( "http://h/v.ism/manifest(format=mpd-time-csf)" ) == 0, "kind" );
 	if( argc > 2 ) {
-		m = !strcmp( argv[1], "dash" ) ? dash_open( argv[2], &io, &why ) : smooth_open( argv[2], &io, &why );
+		m = !strcmp( argv[1], "dash" ) ? dash_open( argv[2], &io, &why ) :
+			!strcmp( argv[1], "hls" ) ? hls_manifest_open( argv[2], &io, &why ) : smooth_open( argv[2], &io, &why );
 		if( !m ) printf("not played: %s\n", why ? why : "?");
 		else { dump( m ); stream_manifest_free( m ); }
 	}
@@ -213,6 +233,10 @@ class StreamManifestTest(unittest.TestCase):
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS, '/text.mpd': MPD_TEXT,
                          '/v.ism/Manifest': ISM,
+                         '/live/master.m3u8': HLS_MASTER, '/live/v.m3u8': hls_media(7, 3, False), '/live/v1.m3u8': hls_media(7, 3, False),
+                         '/live/en.m3u8': hls_media(7, 3, False), '/live/es.m3u8': hls_media(7, 3, False),
+                         '/vod/master.m3u8': HLS_MASTER, '/vod/v.m3u8': hls_media(0, 3, True), '/vod/v1.m3u8': hls_media(0, 3, True),
+                         '/vod/en.m3u8': hls_media(0, 3, True), '/vod/es.m3u8': hls_media(0, 3, True),
                          '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
                          '/live.mpd': live_mpd('', ''),
                          '/llt.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"', '<SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline>')}
@@ -294,6 +318,22 @@ class StreamManifestTest(unittest.TestCase):
         self.assertRegex(out, r'segments 5[34] total')
         out = self.run_exe('dash', '/live.mpd')
         self.assertIn('progressive 0 latency 0', out)
+
+    def test_hls_separate_audio(self):
+        out = self.run_exe('hls', '/vod/master.m3u8')
+        self.assertIn('live 0 aligned 1 audio_language en title English', out)
+        self.assertIn('choice 1 en English', out)
+        self.assertIn('choice 2 es Castellano', out)
+        self.assertIn('track 0 variant 0 bw 2000000 1280x720', out)
+        out = self.run_exe('hls', '/vod/master.m3u8', audio_track=2)
+        self.assertIn('audio_language es title Castellano', out)
+
+    def test_hls_live_separate_audio(self):
+        # a live stream with separate audio is played too: the audio starts with the segment the video does
+        out = self.run_exe('hls', '/live/master.m3u8')
+        self.assertIn('live 1 aligned 1 audio_language en', out)
+        self.assertNotIn('not played', out)
+        self.assertIn('seg seq 7 t 0 d 4000', out)
 
     def test_smooth(self):
         out = self.run_exe('smooth', '/v.ism/Manifest')

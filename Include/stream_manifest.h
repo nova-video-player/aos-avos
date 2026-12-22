@@ -39,6 +39,7 @@ typedef struct STREAM_MANIFEST STREAM_MANIFEST;
 struct STREAM_MANIFEST {
 	HLS_MASTER *tracks[MANIFEST_TRACKS];   // NULL when the stream has no such track
 	int         live;
+	int         sequence_aligned;   // the tracks of a live stream are numbered alike (HLS media sequence): the audio starts with the segment the video does
 	char       *audio_language;   // of the audio track, may be NULL
 	char       *audio_title;
 	STREAM_AUDIO_CHOICE *audio_choices;   // all of them, in the order audio_track counts them

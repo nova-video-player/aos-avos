@@ -66,6 +66,10 @@ typedef struct {
 	void       *opaque;
 	int         audio;         // an audio track: its best quality only, no switching
 	int64_t     start_ms;      // live: where on the timeline to start, -1 for near the live edge
+	int64_t     start_seq;     // live: the media sequence number to start with (playlists of one stream that are
+	                           // numbered alike), -1 for none. Used when the playlist has that segment, of about
+	                           // start_duration_ms, else start_ms or the live edge
+	int         start_duration_ms;
 } ADAPTIVE_FETCH_SOURCE;
 
 ADAPTIVE_FETCH *adaptive_fetch_open_source( const ADAPTIVE_FETCH_SOURCE *source, const ADAPTIVE_FETCH_PARAMS *params, const char **why_not );
@@ -78,6 +82,10 @@ uint8_t *hls_http_get( const AVDictionary *http, int (*interrupt)( void * ), voi
 
 // Where on the timeline the first segment starts (for a live stream: where it starts playing).
 int64_t adaptive_fetch_start_ms( const ADAPTIVE_FETCH *fetch );
+
+// The media sequence number and the duration of the segment a live stream starts with, -1 when it is not
+// a live stream.
+int64_t adaptive_fetch_start_seq( const ADAPTIVE_FETCH *fetch, int *duration_ms );
 
 // Fetches the master playlist and the first media playlist. NULL when it cannot be played here,
 // *why_not then holds a short reason (a constant string), or "error" when the download failed.

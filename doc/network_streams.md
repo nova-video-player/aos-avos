@@ -88,7 +88,11 @@ through unchanged. The blocks are override tags, so the user's own subtitle styl
 apply.
 
 Not read: live manifests, TTML timing with `seq` containers or `smpte` time base, byte range or
-`sidx` text segments, non-fragmented MP4 text, Smooth Streaming text.
+`sidx` text segments, non-fragmented MP4 text, Smooth Streaming text that is not TTML.
+
+Smooth Streaming `text` streams with TTML or DFXP (`FourCC`) are read: their fragments are MP4 without an
+initialization section, with TTML documents as samples, so `SUB_SOURCE.timescale` tells the writer the time
+scale of the fragments (`smooth.c` `smooth_text_sources()`).
 
 ## Debugging
 

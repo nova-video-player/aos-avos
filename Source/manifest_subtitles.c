@@ -59,6 +59,7 @@ struct SUB_TRACK {
 	char          **segments;     // addresses, read by the workers
 	int             nb_segments, next_segment;
 	int             xml_absolute; // the times of TTML are on the timeline of the stream
+	uint32_t        timescale;    // MP4 fragments without an initialization section (Smooth Streaming): TTML, in this time scale
 	uint8_t        *init;         // initialization section of MP4 segments
 	size_t          init_size;
 };
@@ -997,7 +998,7 @@ static void read_fragment( Out *o, const Track *tr, Span moof, const uint8_t *mo
 	}
 }
 
-static int mp4_text_parse( const uint8_t *init, size_t init_size, const uint8_t *seg, size_t seg_size,
+static int mp4_text_parse( const uint8_t *init, size_t init_size, uint32_t timescale, const uint8_t *seg, size_t seg_size,
 		SUB_CUE_FN fn, void *ctx )
 {
 	Track tr = { 0, 0 };
@@ -1013,6 +1014,10 @@ static int mp4_text_parse( const uint8_t *init, size_t init_size, const uint8_t 
 	while( next_box( &in, &type, &c, &start ) ) {
 		if( type == FOURCC( 'm', 'o', 'o', 'v' ) )
 			read_moov( c, &tr, 0 );
+	}
+	if( !tr.format && !init && timescale ) {
+		tr.format = FOURCC( 's', 't', 'p', 'p' );
+		tr.timescale = timescale;
 	}
 	if( !tr.format || !tr.timescale )
 		return -1;
@@ -1073,7 +1078,7 @@ static void blob_parse( SUB_TRACK *t, const char *data, size_t size )
 
 	if( is_mp4( (const uint8_t *)data, size ) ) {
 		k.absolute = 1;
-		mp4_text_parse( t->init, t->init_size, (const uint8_t *)data, size, cue_sink, &k );
+		mp4_text_parse( t->init, t->init_size, t->timescale, (const uint8_t *)data, size, cue_sink, &k );
 		return;
 	}
 	if( !strncmp( p, "\xEF\xBB\xBF", 3 ) )
@@ -1198,6 +1203,7 @@ int sub_source_write( const SUB_SOURCE *source, const AVDictionary *http, int (*
 			t->nb_segments = i + 1;
 		}
 		t->xml_absolute = 1;
+		t->timescale = source->timescale;
 		if( source->init )
 			t->init = (uint8_t *)get_text( t, source->init, NULL, &t->init_size );
 		ok = run_workers( t );

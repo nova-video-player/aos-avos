@@ -96,6 +96,8 @@ int main( int argc, char **argv )
 			}
 			s.segments = segments;
 		}
+		if( getenv( "TIMESCALE" ) )
+			s.timescale = (uint32_t)atol( getenv( "TIMESCALE" ) );
 		rc = sub_source_write( &s, NULL, NULL, NULL, atoll( argv[3] ), "/tmp/manifest_subtitles_test.vtt" );
 		f = fopen( "/tmp/manifest_subtitles_test.vtt", "rb" );
 		if( f ) {
@@ -225,16 +227,16 @@ class SubTracksTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_exe(self, *args):
-        result = subprocess.run([str(self.exe), *args], capture_output=True, text=True)
+    def run_exe(self, *args, **env):
+        result = subprocess.run([str(self.exe), *args], capture_output=True, text=True, env=dict(os.environ, **env))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.rstrip('\n')
 
     def put(self, name, data):
         (self.files / name).write_bytes(data.encode() if isinstance(data, str) else data)
 
-    def write(self, name, start=0, *segments):
-        return self.run_exe('write', str(self.files), str(start), name, *segments)
+    def write(self, name, start=0, *segments, **env):
+        return self.run_exe('write', str(self.files), str(start), name, *segments, **env)
 
     # -- the translation of the text of a WebVTT cue
 
@@ -323,6 +325,19 @@ class SubTracksTest(unittest.TestCase):
         # a file that holds its own moov
         self.put('whole.mp4', (self.files / 'init.mp4').read_bytes() + (self.files / 'seg1.m4s').read_bytes())
         self.assertEqual(self.write('whole.mp4'), 'WEBVTT||00:00:07.000 --> 00:00:08.000|Hi &lt;||')
+
+    def test_smooth_streaming_ttml_fragments(self):
+        # fragments without an initialization section, TTML documents as samples, the time scale from the manifest
+        doc1 = ('<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:00:07.000" end="00:00:08.000">One</p>'
+                '</div></body></tt>').encode()
+        doc2 = ('<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:00:12.500" end="00:00:14.000">Two</p>'
+                '</div></body></tt>').encode()
+        self.put('f1.m4s', segment([doc1], 60000000, [100000000]))
+        self.put('f2.m4s', segment([doc2], 100000000, [100000000]))
+        self.assertEqual(self.write('none', 0, '-', 'f2.m4s', 'f1.m4s', TIMESCALE='10000000'),
+                         'WEBVTT||00:00:07.000 --> 00:00:08.000|One||00:00:12.500 --> 00:00:14.000|Two||')
+        # without the time scale they are not text of a known kind
+        self.assertEqual(self.write('none', 0, '-', 'f1.m4s'), 'refused')
 
     def test_truncated_mp4(self):
         self.put('init.mp4', init_segment(b'wvtt', 1000))

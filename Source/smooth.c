@@ -29,6 +29,8 @@
 
 #include <libavutil/mem.h>
 
+#define MAX_TEXT_FRAGMENTS 4000
+
 #include "adaptive_fetch.h"
 #include "xml_tree.h"
 #include "stream_manifest.h"
@@ -698,6 +700,109 @@ static int codec_ok( const char *fourcc, int audio )
 	return !strcasecmp( fourcc, "H264" ) || !strcasecmp( fourcc, "AVC1" ) || !strcasecmp( fourcc, "X264" ) || !strcasecmp( fourcc, "DAVC" );
 }
 
+// The text streams of a static presentation that are TTML (the player shows them as subtitles): the
+// fragments are read by the subtitle writer, which makes the cues from the TTML documents in them
+static void smooth_text_sources( Smooth *s, STREAM_MANIFEST *sm, int64_t root_scale )
+{
+	int nb = xml_count( s->root, "StreamIndex" ), i;
+
+	if( sm->live )
+		return;
+	for( i = 0; i < nb && sm->nb_subs < 16; i++ ) {
+		const XmlNode *si = xml_child_at( s->root, "StreamIndex", i ), *ql;
+		const char *type = xml_attr( si, "Type" ), *fourcc, *lang;
+		int64_t timescale = attr_int( si, "TimeScale", root_scale ), t = 0, bitrate;
+		SUB_SOURCE sub;
+		char **segments = NULL;
+		int n = 0, cap = 0, k, ok = 1;
+
+		if( !type || strcasecmp( type, "text" ) || timescale <= 0 || timescale > UINT32_MAX )
+			continue;
+		ql = xml_child( si, "QualityLevel" );
+		fourcc = ql ? xml_attr( ql, "FourCC" ) : NULL;
+		if( !fourcc || (strcasecmp( fourcc, "TTML" ) && strcasecmp( fourcc, "DFXP" )) )
+			continue;
+		bitrate = attr_int( ql, "Bitrate", 0 );
+		for( k = 0; ok && k < si->nb_children; k++ ) {
+			const XmlNode *c = si->children[k];
+			int64_t d, r, j;
+
+			if( strcmp( c->name, "c" ) )
+				continue;
+			if( xml_attr( c, "t" ) )
+				t = attr_int( c, "t", 0 );
+			d = attr_int( c, "d", 0 );
+			r = attr_int( c, "r", 1 );
+			if( d <= 0 && k + 1 < si->nb_children && xml_attr( si->children[k + 1], "t" ) )
+				d = attr_int( si->children[k + 1], "t", 0 ) - t;
+			if( d <= 0 || r < 1 ) {
+				ok = 0;
+				break;
+			}
+			for( j = 0; j < r; j++ ) {
+				if( n >= MAX_TEXT_FRAGMENTS ) {
+					ok = 0;
+					break;
+				}
+				if( n == cap ) {
+					char **b = realloc( segments, (cap = cap ? cap * 2 : 64) * sizeof(*b) );
+					if( !b ) {
+						ok = 0;
+						break;
+					}
+					segments = b;
+				}
+				segments[n] = url_for( s, si, bitrate, t );
+				if( !segments[n] ) {
+					ok = 0;
+					break;
+				}
+				n++;
+				t += d;
+			}
+		}
+		if( !ok || !n ) {
+			for( k = 0; k < n; k++ )
+				free( segments[k] );
+			free( segments );
+			continue;
+		}
+		memset( &sub, 0, sizeof(sub) );
+		sub.segments = segments;
+		sub.nb_segments = n;
+		sub.url = strdup( segments[0] );
+		lang = xml_attr( si, "Language" );
+		if( lang && strcasecmp( lang, "und" ) )
+			sub.language = strdup( lang );
+		if( xml_attr( si, "Name" ) )
+			sub.title = strdup( xml_attr( si, "Name" ) );
+		sub.timescale = (uint32_t)timescale;
+		if( !sub.url ) {
+			for( k = 0; k < n; k++ )
+				free( segments[k] );
+			free( segments );
+			free( sub.language );
+			free( sub.title );
+			continue;
+		}
+		{
+			SUB_SOURCE *list = realloc( sm->subs, (sm->nb_subs + 1) * sizeof(*list) );
+
+			if( !list ) {
+				for( k = 0; k < n; k++ )
+					free( segments[k] );
+				free( segments );
+				free( sub.url );
+				free( sub.language );
+				free( sub.title );
+				continue;
+			}
+			sm->subs = list;
+			sm->subs[sm->nb_subs++] = sub;
+		}
+	}
+}
+
 STREAM_MANIFEST *smooth_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not )
 {
 	STREAM_MANIFEST *sm = calloc( 1, sizeof(*sm) );
@@ -838,6 +943,7 @@ STREAM_MANIFEST *smooth_open( const char *url, const STREAM_MANIFEST_IO *io, con
 			hls_media_free( probe );
 		}
 	}
+	smooth_text_sources( s, sm, root_scale );
 	return sm;
 fail:
 	if( why_not )

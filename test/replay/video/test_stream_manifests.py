@@ -108,6 +108,16 @@ def hls_media(sequence, count, ended):
     return '\n'.join(lines) + '\n'
 
 
+ISM_TEXT = ISM.replace('</SmoothStreamingMedia>', '''<StreamIndex Type="text" Subtype="SUBT" Language="eng" Name="English" QualityLevels="1" Chunks="2" TimeScale="10000000" Url="QualityLevels({bitrate})/Fragments(textstream_eng={start time})">
+<QualityLevel Index="0" Bitrate="1000" FourCC="TTML"/>
+<c t="0" d="60000000"/><c d="60000000"/>
+</StreamIndex>
+<StreamIndex Type="text" Subtype="CAPT" Language="fra" QualityLevels="1" Chunks="1" TimeScale="10000000" Url="QualityLevels({bitrate})/Fragments(textstream_fra={start time})">
+<QualityLevel Index="0" Bitrate="1000" FourCC="CEA6"/>
+<c t="0" d="120000000"/>
+</StreamIndex>
+</SmoothStreamingMedia>''')
+
 C_TEST = r'''
 #include "stream_manifest.h"
 #include "xml_tree.h"
@@ -232,7 +242,8 @@ class StreamManifestTest(unittest.TestCase):
                         str(s / 'adaptive_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS, '/text.mpd': MPD_TEXT,
-                         '/v.ism/Manifest': ISM,
+                         '/v.ism/Manifest': ISM, '/t.ism/Manifest': ISM_TEXT,
+                         '/live.ism/Manifest': ISM_TEXT.replace('<SmoothStreamingMedia ', '<SmoothStreamingMedia IsLive="TRUE" '),
                          '/live/master.m3u8': HLS_MASTER, '/live/v.m3u8': hls_media(7, 3, False), '/live/v1.m3u8': hls_media(7, 3, False),
                          '/live/en.m3u8': hls_media(7, 3, False), '/live/es.m3u8': hls_media(7, 3, False),
                          '/vod/master.m3u8': HLS_MASTER, '/vod/v.m3u8': hls_media(0, 3, True), '/vod/v1.m3u8': hls_media(0, 3, True),
@@ -334,6 +345,17 @@ class StreamManifestTest(unittest.TestCase):
         self.assertIn('live 1 aligned 1 audio_language en', out)
         self.assertNotIn('not played', out)
         self.assertIn('seg seq 7 t 0 d 4000', out)
+
+    def test_smooth_text(self):
+        out = self.run_exe('smooth', '/t.ism/Manifest')
+        # the TTML stream is a subtitle track, the closed captions are not
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith('sub ')]), 1)
+        self.assertIn('sub 0 lang eng init - segments 2 first http://127.0.0.1:%d/t.ism/QualityLevels(1000)/Fragments(textstream_eng=0) ' % self.port, out)
+        self.assertNotIn('sub 1 ', out)
+        # a live presentation has none
+        live = self.run_exe('smooth', '/live.ism/Manifest')
+        self.assertIn('live 1 ', live)
+        self.assertFalse([line for line in live.splitlines() if line.startswith('sub ')])
 
     def test_smooth(self):
         out = self.run_exe('smooth', '/v.ism/Manifest')

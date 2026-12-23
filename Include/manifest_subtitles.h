@@ -33,6 +33,9 @@ typedef struct {
 	char  *init;
 	char **segments;
 	int    nb_segments;
+	// Smooth Streaming: the segments are MP4 fragments without an initialization section, each with TTML
+	// documents as samples. The time scale of their times, 0 otherwise.
+	uint32_t timescale;
 } SUB_SOURCE;
 
 // Reads a subtitle track (a WebVTT or TTML file, the segments of an on demand playlist or the segments of

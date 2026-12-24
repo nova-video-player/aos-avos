@@ -11,6 +11,9 @@ subtitles reach the subtitle pipeline.
 - HLS master playlists in automatic quality (also a chosen audio language),
 - DASH manifests (`.mpd`), and
 - Smooth Streaming manifests (`.ism/Manifest`).
+  H.264 or HEVC video (`H264`, `AVC1`, `HVC1`, `HEV1`) and AAC, in fragmented MP4 with 4 byte NAL lengths, not
+  encrypted. The initialization segment is built in `smooth.c` from `CodecPrivateData` (`avcC`, or `hvcC` from the
+  VPS, SPS and PPS). E-AC-3, VC-1 and WMA are refused.
 
 Everything else (a media playlist without a master, encrypted segments, discontinuities, a quality
 chosen by the user on plain HLS, other DASH manifests) stays with

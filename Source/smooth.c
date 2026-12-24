@@ -15,7 +15,7 @@
  */
 
 
-//	Microsoft Smooth Streaming manifests for the segment fetcher: H.264 video and AAC audio in
+//	Microsoft Smooth Streaming manifests for the segment fetcher: H.264 or HEVC video and AAC audio in
 //	fragmented MP4, not encrypted. The manifest has no initialization segment, so one is built from
 //	the codec data of the quality, and the fragments get the timestamp they lack (tfdt) from the
 //	manifest, so that FFmpeg's MP4 demuxer can read them.
@@ -161,11 +161,21 @@ static uint8_t *unhex( const char *s, size_t *size )
 
 // ---------------------------------------------------------------- initialization segment
 
-// The NAL units of Annex B data (00 00 00 01 start codes): sps and pps of the first ones found
-static int split_nals( const uint8_t *d, size_t n, const uint8_t **sps, size_t *sps_n, const uint8_t **pps, size_t *pps_n )
+static int is_hevc( const char *fourcc )
+{
+	return fourcc && (!strcasecmp( fourcc, "HVC1" ) || !strcasecmp( fourcc, "HEV1" ));
+}
+
+// The parameter sets of Annex B data (00 00 01 or 00 00 00 01 start codes): the first of each kind
+typedef struct {
+	const uint8_t *vps, *sps, *pps;     // vps: HEVC only
+	size_t         vps_n, sps_n, pps_n;
+} NAL_SETS;
+
+static int find_nals( const uint8_t *d, size_t n, int hevc, NAL_SETS *sets )
 {
 	size_t i = 0;
-	*sps = *pps = NULL;
+	memset( sets, 0, sizeof(*sets) );
 	while( i + 4 <= n ) {
 		size_t start, end;
 		if( !(d[i] == 0 && d[i + 1] == 0 && ((d[i + 2] == 1) || (d[i + 2] == 0 && d[i + 3] == 1))) ) {
@@ -179,18 +189,138 @@ static int split_nals( const uint8_t *d, size_t n, const uint8_t **sps, size_t *
 		if( end + 3 > n )
 			end = n;
 		if( start < end ) {
-			int type = d[start] & 0x1f;
-			if( type == 7 && !*sps ) {
-				*sps = d + start;
-				*sps_n = end - start;
-			} else if( type == 8 && !*pps ) {
-				*pps = d + start;
-				*pps_n = end - start;
+			int type = hevc ? (d[start] >> 1) & 0x3f : d[start] & 0x1f;
+			if( type == (hevc ? 33 : 7) && !sets->sps ) {
+				sets->sps = d + start;
+				sets->sps_n = end - start;
+			} else if( type == (hevc ? 34 : 8) && !sets->pps ) {
+				sets->pps = d + start;
+				sets->pps_n = end - start;
+			} else if( hevc && type == 32 && !sets->vps ) {
+				sets->vps = d + start;
+				sets->vps_n = end - start;
 			}
 		}
 		i = end;
 	}
-	return *sps && *pps && *sps_n >= 4 ? 0 : -1;
+	return sets->sps && sets->pps && sets->sps_n >= (hevc ? 16 : 4) ? 0 : -1;
+}
+
+// What the hvcC box says, from the start of an HEVC sequence parameter set
+typedef struct {
+	int      profile_space, tier, profile_idc, level_idc;
+	uint32_t compat;
+	uint8_t  constraint[6];
+	int      max_sub_layers, nested, chroma_format, bit_depth_luma, bit_depth_chroma;
+} HEVC_INFO;
+
+typedef struct {
+	const uint8_t *d;
+	size_t         n, pos;              // pos in bits
+	int            error;
+} Bits;
+
+static uint32_t bits_get( Bits *r, int count )
+{
+	uint32_t v = 0;
+	while( count-- > 0 ) {
+		if( r->pos >= r->n * 8 ) {
+			r->error = 1;
+			return 0;
+		}
+		v = (v << 1) | ((r->d[r->pos >> 3] >> (7 - (r->pos & 7))) & 1);
+		r->pos++;
+	}
+	return v;
+}
+
+static uint32_t bits_ue( Bits *r )
+{
+	int zeros = 0;
+	while( !r->error && !bits_get( r, 1 ) ) {
+		if( ++zeros > 31 ) {
+			r->error = 1;
+			return 0;
+		}
+	}
+	return r->error ? 0 : (1u << zeros) - 1 + bits_get( r, zeros );
+}
+
+// The codecs string of RFC 6381 / ISO 14496-15 annex E: hvc1.1.6.L93.90
+static void hevc_codecs( const HEVC_INFO *h, char *out, size_t size )
+{
+	static const char space[] = { 0, 'A', 'B', 'C' };
+	uint32_t rev = 0, c = h->compat;
+	int i, last = 5, n;
+
+	for( i = 0; i < 32; i++, c >>= 1 )
+		rev = (rev << 1) | (c & 1);
+	n = snprintf( out, size, "hvc1.%.1s%d.%X.%c%d", h->profile_space ? &space[h->profile_space] : "", h->profile_idc, rev,
+		h->tier ? 'H' : 'L', h->level_idc );
+	while( last > 0 && !h->constraint[last] )
+		last--;
+	for( i = 0; i <= last && n > 0 && (size_t)n < size; i++ )
+		n += snprintf( out + n, size - n, ".%X", h->constraint[i] );
+}
+
+static int hevc_sps_info( const uint8_t *sps, size_t n, HEVC_INFO *h )
+{
+	uint8_t rbsp[128];
+	size_t i, m = 0, zeros = 0;
+	Bits r = { rbsp, 0, 0, 0 };
+	int i2, profile_present[8] = { 0 }, level_present[8] = { 0 };
+
+	memset( h, 0, sizeof(*h) );
+	// the part that counts is near the start; the emulation prevention bytes are taken out of it
+	for( i = 2; i < n && m < sizeof(rbsp); i++ ) {
+		if( zeros >= 2 && sps[i] == 3 ) {
+			zeros = 0;
+			continue;
+		}
+		zeros = sps[i] == 0 ? zeros + 1 : 0;
+		rbsp[m++] = sps[i];
+	}
+	r.n = m;
+	bits_get( &r, 4 );                          // vps id
+	h->max_sub_layers = (int)bits_get( &r, 3 ) + 1;
+	h->nested = (int)bits_get( &r, 1 );
+	h->profile_space = (int)bits_get( &r, 2 );
+	h->tier = (int)bits_get( &r, 1 );
+	h->profile_idc = (int)bits_get( &r, 5 );
+	h->compat = bits_get( &r, 32 );
+	for( i2 = 0; i2 < 6; i2++ )
+		h->constraint[i2] = (uint8_t)bits_get( &r, 8 );
+	h->level_idc = (int)bits_get( &r, 8 );
+	for( i2 = 0; i2 < h->max_sub_layers - 1; i2++ ) {
+		profile_present[i2] = (int)bits_get( &r, 1 );
+		level_present[i2] = (int)bits_get( &r, 1 );
+	}
+	if( h->max_sub_layers > 1 )
+		for( i2 = h->max_sub_layers - 1; i2 < 8; i2++ )
+			bits_get( &r, 2 );
+	for( i2 = 0; i2 < h->max_sub_layers - 1; i2++ ) {
+		if( profile_present[i2] ) {
+			bits_get( &r, 32 );
+			bits_get( &r, 32 );
+			bits_get( &r, 24 );
+		}
+		if( level_present[i2] )
+			bits_get( &r, 8 );
+	}
+	bits_ue( &r );                              // sps id
+	h->chroma_format = (int)bits_ue( &r );
+	if( h->chroma_format == 3 )
+		bits_get( &r, 1 );
+	bits_ue( &r );                              // width
+	bits_ue( &r );                              // height
+	if( bits_get( &r, 1 ) )                     // conformance window
+		for( i2 = 0; i2 < 4; i2++ )
+			bits_ue( &r );
+	h->bit_depth_luma = (int)bits_ue( &r ) + 8;
+	h->bit_depth_chroma = (int)bits_ue( &r ) + 8;
+	if( r.error || h->chroma_format > 3 || h->bit_depth_luma > 16 || h->bit_depth_chroma > 16 )
+		return -1;
+	return 0;
 }
 
 static void put_descriptor( Buf *b, int tag, size_t len )
@@ -204,15 +334,15 @@ static void put_descriptor( Buf *b, int tag, size_t len )
 }
 
 // ftyp and moov for a quality; the media is fragmented, so no sample tables
-static int build_init( int audio, int64_t timescale, int width, int height, int channels, int rate,
+static int build_init( int audio, int hevc, int64_t timescale, int width, int height, int channels, int rate,
 		const uint8_t *cpd, size_t cpd_n, uint8_t **out, size_t *out_n )
 {
 	Buf b = { 0 };
 	size_t ftyp, moov, mvhd, trak, tkhd, mdia, mdhd, hdlr, minf, mhd, dinf, dref, url, stbl, stsd, entry, c, esds, tab, mvex, trex;
-	const uint8_t *sps = NULL, *pps = NULL;
-	size_t sps_n = 0, pps_n = 0;
+	NAL_SETS sets = { 0 };
+	HEVC_INFO hi;
 
-	if( !audio && split_nals( cpd, cpd_n, &sps, &sps_n, &pps, &pps_n ) < 0 )
+	if( !audio && (find_nals( cpd, cpd_n, hevc, &sets ) < 0 || (hevc && hevc_sps_info( sets.sps, sets.sps_n, &hi ) < 0)) )
 		return -1;
 	if( audio && cpd_n < 2 )
 		return -1;
@@ -319,7 +449,7 @@ static int build_init( int audio, int64_t timescale, int width, int height, int 
 		box_end( &b, esds );
 		box_end( &b, entry );
 	} else {
-		entry = box_begin( &b, "avc1" );
+		entry = box_begin( &b, hevc ? "hvc1" : "avc1" );
 		zeros( &b, 6 );
 		put16( &b, 1 );
 		zeros( &b, 16 );
@@ -330,17 +460,48 @@ static int build_init( int audio, int64_t timescale, int width, int height, int 
 		zeros( &b, 32 );
 		put16( &b, 0x18 );
 		put16( &b, 0xffff );
-		c = box_begin( &b, "avcC" );
-		put8( &b, 1 );
-		put8( &b, sps[1] ); put8( &b, sps[2] ); put8( &b, sps[3] );
-		put8( &b, 0xff );           // NAL units have 4 bytes of length
-		put8( &b, 0xe1 );
-		put16( &b, sps_n );
-		put( &b, sps, sps_n );
-		put8( &b, 1 );
-		put16( &b, pps_n );
-		put( &b, pps, pps_n );
-		box_end( &b, c );
+		if( hevc ) {
+			int arrays = 1 + 1 + (sets.vps ? 1 : 0), k;
+			const uint8_t *set[3] = { sets.vps, sets.sps, sets.pps };
+			size_t set_n[3] = { sets.vps_n, sets.sps_n, sets.pps_n };
+			static const int set_type[3] = { 32, 33, 34 };
+
+			c = box_begin( &b, "hvcC" );
+			put8( &b, 1 );
+			put8( &b, (hi.profile_space << 6) | (hi.tier << 5) | hi.profile_idc );
+			put32( &b, hi.compat );
+			put( &b, hi.constraint, 6 );
+			put8( &b, hi.level_idc );
+			put16( &b, 0xf000 );        // no minimum spatial segmentation
+			put8( &b, 0xfc );           // parallelism not known
+			put8( &b, 0xfc | hi.chroma_format );
+			put8( &b, 0xf8 | (hi.bit_depth_luma - 8) );
+			put8( &b, 0xf8 | (hi.bit_depth_chroma - 8) );
+			put16( &b, 0 );             // frame rate not known
+			put8( &b, (hi.max_sub_layers << 3) | (hi.nested << 2) | 3 );    // NAL units have 4 bytes of length
+			put8( &b, arrays );
+			for( k = 0; k < 3; k++ ) {
+				if( !set[k] )
+					continue;
+				put8( &b, 0x80 | set_type[k] );
+				put16( &b, 1 );
+				put16( &b, set_n[k] );
+				put( &b, set[k], set_n[k] );
+			}
+			box_end( &b, c );
+		} else {
+			c = box_begin( &b, "avcC" );
+			put8( &b, 1 );
+			put8( &b, sets.sps[1] ); put8( &b, sets.sps[2] ); put8( &b, sets.sps[3] );
+			put8( &b, 0xff );           // NAL units have 4 bytes of length
+			put8( &b, 0xe1 );
+			put16( &b, sets.sps_n );
+			put( &b, sets.sps, sets.sps_n );
+			put8( &b, 1 );
+			put16( &b, sets.pps_n );
+			put( &b, sets.pps, sets.pps_n );
+			box_end( &b, c );
+		}
 		box_end( &b, entry );
 	}
 	box_end( &b, stsd );
@@ -564,7 +725,7 @@ static HLS_MEDIA *generate( Smooth *s, int track, int variant )
 	cpd = unhex( xml_attr( ql, "CodecPrivateData" ), &cpd_n );
 	if( !cpd )
 		goto fail;
-	if( build_init( track == MANIFEST_AUDIO, timescale, (int)attr_int( ql, "MaxWidth", 0 ), (int)attr_int( ql, "MaxHeight", 0 ),
+	if( build_init( track == MANIFEST_AUDIO, is_hevc( xml_attr( ql, "FourCC" ) ), timescale, (int)attr_int( ql, "MaxWidth", 0 ), (int)attr_int( ql, "MaxHeight", 0 ),
 			(int)attr_int( ql, "Channels", 2 ), (int)attr_int( ql, "SamplingRate", 0 ), cpd, cpd_n, &init, &init_n ) < 0 )
 		goto fail;
 	free( cpd );
@@ -697,7 +858,7 @@ static int codec_ok( const char *fourcc, int audio )
 		return 0;
 	if( audio )
 		return !strcasecmp( fourcc, "AACL" ) || !strcasecmp( fourcc, "AACH" ) || !strcasecmp( fourcc, "mp4a" );
-	return !strcasecmp( fourcc, "H264" ) || !strcasecmp( fourcc, "AVC1" ) || !strcasecmp( fourcc, "X264" ) || !strcasecmp( fourcc, "DAVC" );
+	return is_hevc( fourcc ) || !strcasecmp( fourcc, "H264" ) || !strcasecmp( fourcc, "AVC1" ) || !strcasecmp( fourcc, "X264" ) || !strcasecmp( fourcc, "DAVC" );
 }
 
 // The text streams of a static presentation that are TTML (the player shows them as subtitles): the
@@ -903,15 +1064,21 @@ STREAM_MANIFEST *smooth_open( const char *url, const STREAM_MANIFEST_IO *io, con
 				if( t == MANIFEST_AUDIO )
 					snprintf( codecs, sizeof(codecs), "mp4a.40.2" );
 				else {
-					const uint8_t *sps, *pps;
-					size_t sn, pn;
-					if( !cpd || split_nals( cpd, cn, &sps, &sn, &pps, &pn ) < 0 ) {
+					NAL_SETS sets;
+					HEVC_INFO hi;
+					int hevc = is_hevc( xml_attr( q, "FourCC" ) );
+					const char *nal_length = xml_attr( q, "NALUnitLengthField" );
+					if( !cpd || find_nals( cpd, cn, hevc, &sets ) < 0 || (hevc && hevc_sps_info( sets.sps, sets.sps_n, &hi ) < 0)
+							|| (nal_length && atoi( nal_length ) != 4) ) {
 						free( cpd );
 						free( v->url );
 						memset( v, 0, sizeof(*v) );
 						continue;
 					}
-					snprintf( codecs, sizeof(codecs), "avc1.%02x%02x%02x", sps[1], sps[2], sps[3] );
+					if( hevc )
+						hevc_codecs( &hi, codecs, sizeof(codecs) );
+					else
+						snprintf( codecs, sizeof(codecs), "avc1.%02x%02x%02x", sets.sps[1], sets.sps[2], sets.sps[3] );
 				}
 				free( cpd );
 				v->codecs = strdup( codecs );
@@ -929,7 +1096,7 @@ STREAM_MANIFEST *smooth_open( const char *url, const STREAM_MANIFEST_IO *io, con
 		}
 	}
 	if( !sm->tracks[MANIFEST_VIDEO] && !sm->tracks[MANIFEST_AUDIO] ) {
-		why = "no H.264 or AAC stream";
+		why = "no H.264, HEVC or AAC stream";
 		goto fail;
 	}
 	s->loaded = mono_ms();

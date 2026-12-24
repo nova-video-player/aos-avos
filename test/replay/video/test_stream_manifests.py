@@ -89,6 +89,15 @@ ISM = '''<?xml version="1.0"?>
 </StreamIndex>
 </SmoothStreamingMedia>'''
 
+# HEVC from libx265 (Main profile): VPS, SPS and PPS as Annex B, what a Smooth Streaming server puts in CodecPrivateData
+HEVC_HI = '0000000140010C01FFFF01600000030090000003000003005D9590090000000142010101600000030090000003000003005DA00280802D16595912930BC05A020000030002000003003C10000000014401C073C189'
+HEVC_LO = '0000000140010C01FFFF01600000030090000003000003003F9590090000000142010101600000030090000003000003003FA005020171F2E595912930BC05A020000003002000000303C1000000014401C073C189'
+ISM_HEVC = ISM.replace('FourCC="H264" MaxWidth="1280" MaxHeight="720" CodecPrivateData="00000001674d401feca02802dd8088000003000800000301e078c18cb00000000168ce3c80"',
+                       'FourCC="HVC1" MaxWidth="1280" MaxHeight="720" NALUnitLengthField="4" CodecPrivateData="' + HEVC_HI + '"') \
+    .replace('FourCC="AVC1" MaxWidth="426" MaxHeight="240" CodecPrivateData="00000001674d4015eca0d8ff278088000003000800000301e078b16cb00000000168ce3c80"',
+             'FourCC="HEV1" MaxWidth="640" MaxHeight="360" CodecPrivateData="' + HEVC_LO + '"')
+ISM_HEVC_BAD = ISM_HEVC.replace('NALUnitLengthField="4"', 'NALUnitLengthField="2"').replace('CodecPrivateData="' + HEVC_LO + '"', 'CodecPrivateData="000000014201010160"')
+
 HLS_MASTER = '''#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="en.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Castellano",LANGUAGE="es",URI="es.m3u8"
@@ -242,7 +251,7 @@ class StreamManifestTest(unittest.TestCase):
                         str(s / 'adaptive_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS, '/text.mpd': MPD_TEXT,
-                         '/v.ism/Manifest': ISM, '/t.ism/Manifest': ISM_TEXT,
+                         '/v.ism/Manifest': ISM, '/hevc.ism/Manifest': ISM_HEVC, '/hevcbad.ism/Manifest': ISM_HEVC_BAD, '/t.ism/Manifest': ISM_TEXT,
                          '/live.ism/Manifest': ISM_TEXT.replace('<SmoothStreamingMedia ', '<SmoothStreamingMedia IsLive="TRUE" '),
                          '/live/master.m3u8': HLS_MASTER, '/live/v.m3u8': hls_media(7, 3, False), '/live/v1.m3u8': hls_media(7, 3, False),
                          '/live/en.m3u8': hls_media(7, 3, False), '/live/es.m3u8': hls_media(7, 3, False),
@@ -365,6 +374,18 @@ class StreamManifestTest(unittest.TestCase):
         self.assertIn('seg seq 1 t 4500 d 4000 http://127.0.0.1:%d/v.ism/QualityLevels(2000000)/Fragments(video=45000000)' % self.port, out)
         self.assertIn('track 1 variant 0 bw 96000', out)
         self.assertIn('init smooth:init size', out)
+
+    def test_smooth_hevc(self):
+        out = self.run_exe('smooth', '/hevc.ism/Manifest')
+        self.assertIn('track 0 variant 0 bw 2000000 1280x720 codecs hvc1.1.6.L93.90 segments 3', out)
+        self.assertIn('bw 400000 640x360 codecs hvc1.1.6.L63.90', out)
+        self.assertIn('init smooth:init size', out)
+
+    def test_smooth_hevc_refused(self):
+        # a NAL length that is not 4 bytes, and a sequence parameter set that is cut short
+        out = self.run_exe('smooth', '/hevcbad.ism/Manifest')
+        self.assertIn('not played: no usable quality', out)
+        self.assertNotIn('hvc1', out)
 
 
 if __name__ == '__main__':

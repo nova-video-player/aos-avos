@@ -551,6 +551,7 @@ HLS_MEDIA *hls_parse_media( const char *text, const char *base )
 			s->time_ms = m->total_ms;
 			s->map = map;
 			s->discontinuity = discontinuity;
+			s->ts_shift = 0;
 			m->total_ms += duration_ms;
 			duration_ms = -1;
 			discontinuity = 0;

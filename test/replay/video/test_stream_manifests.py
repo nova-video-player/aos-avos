@@ -133,9 +133,53 @@ C_TEST = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <libavutil/mem.h>
 static int fails;
 #define CHECK(c, msg) do { if(!(c)) { printf("FAIL %s\n", msg); fails++; } } while(0)
 static int never( void *o ) { (void)o; return 0; }
+
+// the tfdt of a fragment moves by the shift of its segment
+static void check_filter( STREAM_MANIFEST *m )
+{
+	static const uint8_t frag[] = {
+		0, 0, 0, 0x34, 'm', 'o', 'o', 'f',
+		0, 0, 0, 0x2c, 't', 'r', 'a', 'f',
+		0, 0, 0, 0x14, 't', 'f', 'd', 't', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0,    /* version 1: 4096 */
+		0, 0, 0, 0x10, 't', 'f', 'h', 'd', 0, 0, 0, 0, 0, 0, 0, 1,
+		0, 0, 0, 8, 'm', 'd', 'a', 't' };
+	static const uint8_t frag0[] = {
+		0, 0, 0, 0x2c, 'm', 'o', 'o', 'f',
+		0, 0, 0, 0x24, 't', 'r', 'a', 'f',
+		0, 0, 0, 0x10, 't', 'f', 'd', 't', 0, 0, 0, 0, 0, 0, 0x10, 0,                 /* version 0: 4096 */
+		0, 0, 0, 0x0c, 't', 'f', 'h', 'd', 0, 0, 0, 0 };
+	HLS_SEGMENT seg;
+	uint8_t *data;
+	size_t size;
+
+	memset( &seg, 0, sizeof(seg) );
+	size = sizeof(frag);
+	data = av_memdup( frag, size );
+	CHECK( m->filter( m, 0, 0, &seg, &data, &size ) == 0 && !memcmp( data, frag, size ), "no shift, no change" );
+	seg.ts_shift = 0x100000000LL + 5;
+	CHECK( m->filter( m, 0, 0, &seg, &data, &size ) == 0 && data[28] == 0 && data[29] == 0 && data[30] == 0 && data[31] == 1 &&
+		data[32] == 0 && data[33] == 0 && data[34] == 0x10 && data[35] == 5, "tfdt version 1 moved" );
+	seg.ts_shift = -0x200000000LL;
+	CHECK( m->filter( m, 0, 0, &seg, &data, &size ) < 0, "tfdt below zero is refused" );
+	av_free( data );
+	size = sizeof(frag0);
+	data = av_memdup( frag0, size );
+	seg.ts_shift = 1000;
+	CHECK( m->filter( m, 0, 0, &seg, &data, &size ) == 0 && data[28] == 0 && data[29] == 0 && data[30] == 0x13 && data[31] == 0xe8,
+		"tfdt version 0 moved" );
+	seg.ts_shift = 0x100000000LL;
+	CHECK( m->filter( m, 0, 0, &seg, &data, &size ) < 0, "tfdt version 0 that overflows is refused" );
+	av_free( data );
+	size = 16;
+	data = av_memdup( frag, size );
+	seg.ts_shift = 1;
+	CHECK( m->filter( m, 0, 0, &seg, &data, &size ) < 0, "a cut off fragment is refused" );
+	av_free( data );
+}
 
 static void dump( STREAM_MANIFEST *m )
 {
@@ -160,6 +204,10 @@ static void dump( STREAM_MANIFEST *m )
 			for( s = 0; d && s < d->nb_segments && s < 4; s++ )
 				printf("  seg seq %lld t %lld d %d %s\n", (long long)d->segments[s].seq, (long long)d->segments[s].time_ms,
 					d->segments[s].duration_ms, d->segments[s].file.url);
+			for( s = 0; d && s < d->nb_segments; s++ )
+				if( d->segments[s].ts_shift )
+					printf("  shift seq %lld t %lld %lld\n", (long long)d->segments[s].seq, (long long)d->segments[s].time_ms,
+						(long long)d->segments[s].ts_shift);
 			if( d && d->nb_maps )
 				printf("  init %s size %zu\n", d->maps[0].url, d->maps[0].size);
 			hls_media_free( d );
@@ -195,7 +243,7 @@ int main( int argc, char **argv )
 		m = !strcmp( argv[1], "dash" ) ? dash_open( argv[2], &io, &why ) :
 			!strcmp( argv[1], "hls" ) ? hls_manifest_open( argv[2], &io, &why ) : smooth_open( argv[2], &io, &why );
 		if( !m ) printf("not played: %s\n", why ? why : "?");
-		else { dump( m ); stream_manifest_free( m ); }
+		else { dump( m ); if( getenv("FILTER") && m->filter ) check_filter( m ); stream_manifest_free( m ); }
 	}
 	return fails;
 }
@@ -215,6 +263,37 @@ def live_mpd(ato, complete, timeline=''):
 <Representation id="hi" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001f"/></AdaptationSet></Period></MPD>'''
 
 
+
+def mp4_init(timescale, extra=b''):
+    """What the engine reads of an initialization segment: the time scale of the first track."""
+    def box(kind, payload):
+        return len(payload).to_bytes(4, 'big') + kind + payload
+    mdhd = box(b'mdhd', bytes(12) + timescale.to_bytes(4, 'big') + bytes(8))
+    return box(b'moov', box(b'trak', box(b'mdia', mdhd))) + extra
+
+
+def periods_mpd(base='media/', pto=500, live=False):
+    def period(head, prefix, offset):
+        return f''' <Period {head}>
+ <AdaptationSet contentType="video" mimeType="video/mp4">
+  <SegmentTemplate timescale="1000" duration="4000" initialization="{prefix}i-$RepresentationID$.mp4" media="{prefix}v-$RepresentationID$-$Number$.m4s" startNumber="1"{offset}/>
+  <Representation id="hi" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001f"/>
+  <Representation id="lo" bandwidth="500000" width="426" height="240" codecs="avc1.4d4015"/>
+ </AdaptationSet>
+ <AdaptationSet contentType="audio" lang="en" mimeType="audio/mp4">
+  <Representation id="a" bandwidth="96000" codecs="mp4a.40.2">
+   <SegmentTemplate timescale="48000" duration="192000" initialization="{prefix}ia.mp4" media="{prefix}a-$Number$.m4s" startNumber="1"/>
+  </Representation>
+ </AdaptationSet>
+</Period>'''
+    return f'''<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="{'dynamic' if live else 'static'}" mediaPresentationDuration="PT16S">
+<BaseURL>{base}</BaseURL>
+{period('id="0" duration="PT8S"', '', '')}
+{period('id="1" start="PT8S"', 'p2-', f' presentationTimeOffset="{pto}"')}
+</MPD>'''
+
+
 class Handler(BaseHTTPRequestHandler):
     files = {}
 
@@ -223,10 +302,12 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             self.send_error(404)
             return
+        if isinstance(body, str):
+            body = body.encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(body.encode())
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -251,6 +332,17 @@ class StreamManifestTest(unittest.TestCase):
                         str(s / 'adaptive_fetch.c'), str(s / 'hls_playlist.c'), str(s / 'hls_params.c'),
                         '-o', str(cls.exe), *libs, '-lpthread', '-lm', *xmllibs], check=True)
         Handler.files = {'/t.mpd': MPD_TIMELINE, '/enc.mpd': MPD_ENCRYPTED, '/per.mpd': MPD_PERIODS, '/langs.mpd': MPD_LANGS, '/text.mpd': MPD_TEXT,
+                         '/two.mpd': periods_mpd(), '/twolive.mpd': periods_mpd(live=True),
+                         '/media/i-hi.mp4': mp4_init(1000), '/media/p2-i-hi.mp4': mp4_init(1000),
+                         '/media/i-lo.mp4': mp4_init(1000), '/media/p2-i-lo.mp4': mp4_init(1000),
+                         '/media/ia.mp4': mp4_init(48000), '/media/p2-ia.mp4': mp4_init(48000),
+                         '/difinit.mpd': periods_mpd('dif/'), '/badscale.mpd': periods_mpd('scale/'),
+                         '/dif/i-hi.mp4': mp4_init(1000), '/dif/p2-i-hi.mp4': mp4_init(1000),
+                         '/dif/i-lo.mp4': mp4_init(1000), '/dif/p2-i-lo.mp4': mp4_init(1000, b'other'),
+                         '/dif/ia.mp4': mp4_init(48000), '/dif/p2-ia.mp4': mp4_init(48000),
+                         '/scale/i-hi.mp4': mp4_init(90000), '/scale/p2-i-hi.mp4': mp4_init(90000),
+                         '/scale/i-lo.mp4': mp4_init(90000), '/scale/p2-i-lo.mp4': mp4_init(90000),
+                         '/scale/ia.mp4': mp4_init(48000), '/scale/p2-ia.mp4': mp4_init(48000),
                          '/v.ism/Manifest': ISM, '/hevc.ism/Manifest': ISM_HEVC, '/hevcbad.ism/Manifest': ISM_HEVC_BAD, '/t.ism/Manifest': ISM_TEXT,
                          '/live.ism/Manifest': ISM_TEXT.replace('<SmoothStreamingMedia ', '<SmoothStreamingMedia IsLive="TRUE" '),
                          '/live/master.m3u8': HLS_MASTER, '/live/v.m3u8': hls_media(7, 3, False), '/live/v1.m3u8': hls_media(7, 3, False),
@@ -269,11 +361,14 @@ class StreamManifestTest(unittest.TestCase):
         cls.server.shutdown()
         cls.tmp.cleanup()
 
-    def run_exe(self, kind=None, path=None, audio_track=None):
+    def run_exe_env(self, kind, path, **extra):
+        return self.run_exe(kind, path, extra=extra)
+
+    def run_exe(self, kind=None, path=None, audio_track=None, extra=None):
         args = [str(self.exe)]
         if kind:
             args += [kind, f'http://127.0.0.1:{self.port}{path}']
-        env = dict(os.environ)
+        env = dict(os.environ, **(extra or {}))
         if audio_track:
             env['AUDIO_TRACK'] = str(audio_track)
         result = subprocess.run(args, capture_output=True, text=True, env=env)
@@ -323,8 +418,37 @@ class StreamManifestTest(unittest.TestCase):
 
     def test_dash_not_played(self):
         self.assertIn('not played: encrypted', self.run_exe('dash', '/enc.mpd'))
-        self.assertIn('not played: several periods', self.run_exe('dash', '/per.mpd'))
+        self.assertIn('not played: periods that do not match', self.run_exe('dash', '/per.mpd'))
+        self.assertIn('not played: several periods in a live stream', self.run_exe('dash', '/twolive.mpd'))
         self.assertIn('not played: error', self.run_exe('dash', '/missing.mpd'))
+
+    def test_dash_periods(self):
+        # two periods are one timeline: the second starts where the first ends, its segments are numbered on
+        out = self.run_exe('dash', '/two.mpd')
+        self.assertIn('track 0 variant 0 bw 3000000 1280x720 codecs avc1.64001f segments 4 total 16000 maps 1', out)
+        self.assertIn('bw 500000 426x240 codecs avc1.4d4015 segments 4 total 16000', out)
+        self.assertIn('seg seq 1 t 4000 d 4000', out)
+        self.assertIn('seg seq 2 t 8000 d 4000 http://127.0.0.1:%d/media/p2-v-hi-1.m4s' % self.port, out)
+        # the video of the second period is told to begin at 500 (ms, presentationTimeOffset) and plays from 8000:
+        # 8000 - 500; the audio, with no offset, 8 s of 48000
+        self.assertIn('  shift seq 2 t 8000 7500', out)
+        self.assertIn('  shift seq 3 t 12000 7500', out)
+        self.assertIn('  shift seq 2 t 8000 384000', out)
+        self.assertIn('init http://127.0.0.1:%d/media/i-hi.mp4' % self.port, out)
+        self.assertNotIn('shift seq 0', out)
+        self.assertNotIn('shift seq 1 ', out)
+
+    def test_dash_periods_differ(self):
+        # a quality whose periods do not have the same initialization segment is left out
+        out = self.run_exe('dash', '/difinit.mpd')
+        self.assertIn('track 0 variant 0 bw 3000000', out)
+        self.assertNotIn('bw 500000', out)
+        self.assertIn('track 1 variant 0 bw 96000', out)
+        # the time scale of the media is not the one of the manifest
+        self.assertIn('not played: the time scale of the manifest is not the one of the media', self.run_exe('dash', '/badscale.mpd'))
+
+    def test_dash_periods_filter(self):
+        self.assertEqual(self.run_exe_env('dash', '/two.mpd', FILTER='1').count('FAIL'), 0)
 
     def test_dash_low_latency(self):
         # asked for while it is made, the latency of the manifest, and the server's clock (7 s ahead) used

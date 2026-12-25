@@ -17,7 +17,8 @@
 
 //	MPEG-DASH manifests (MPD) for the segment fetcher: one video and one audio adaptation set of
 //	ISO BMFF (fMP4) representations, with SegmentTemplate (number or timeline), SegmentList or
-//	SegmentBase (sidx index). Anything else (encrypted, several periods, WebM, text) makes the
+//	SegmentBase (sidx index). Several periods are played as one timeline when the periods are of the same
+//	kind (see generate()). Anything else (encrypted, live with several periods, WebM, text) makes the
 //	manifest unplayable here, and FFmpeg's DASH demuxer is tried instead.
 
 #include <math.h>
@@ -45,6 +46,11 @@
 
 typedef struct {
 	int aset, rep;                  // where in the Period the representation is
+} PeriodRef;
+
+typedef struct {
+	int aset, rep;                  // where in the first Period the representation is
+	PeriodRef *later;               // the same representation in the other periods, NULL for one period
 } VariantRef;
 
 typedef struct {
@@ -67,6 +73,8 @@ typedef struct {
 	int                nb_refs[MANIFEST_TRACKS];
 	// the sidx of a representation does not change, keep it
 	HLS_MEDIA        **cache[MANIFEST_TRACKS];
+	int                verify;            // while the manifest is opened: the initialization segments of the periods are compared
+	const char        *why;               // what generate() could not do
 } Dash;
 
 static int64_t wall_ms( void )
@@ -301,6 +309,8 @@ typedef struct {
 	int            progressive;     // the last segment is available while it is made
 	int64_t        live_edge_ms;
 	int            first_chunk_ms;
+	int64_t        timescale;       // of the segment times, set by the segment builders (0: not known)
+	int64_t        pto;             // presentationTimeOffset in that time scale
 } Context;
 
 static const XmlNode *inherited( const Context *c, const char *name )
@@ -433,6 +443,8 @@ static int media_from_template( Context *c, HLS_MEDIA *m, int *cap )
 
 	if( !media_t || timescale <= 0 )
 		return -1;
+	c->timescale = timescale;
+	c->pto = pto;
 	if( init_t ) {
 		char *u = expand( init_t, c->rep_id, c->bandwidth, 0, 0 );
 		char *abs = u ? hls_resolve_url( c->base, u ) : NULL;
@@ -595,6 +607,8 @@ static int media_from_list( Context *c, HLS_MEDIA *m, int *cap )
 	dur = attr_int( list, "duration", 0 );
 	if( timescale <= 0 || dur <= 0 )
 		return -1;
+	c->timescale = timescale;
+	c->pto = attr_int( list, "presentationTimeOffset", 0 );
 	init = xml_child( list, "Initialization" );
 	if( init ) {
 		int64_t o = -1, l = -1;
@@ -712,10 +726,45 @@ bad:
 	return -1;
 }
 
-static HLS_MEDIA *generate_at( Dash *d, const XmlNode *mpd, int aset_index, int rep_index )
+// Where Period p starts and how long it lasts, in ms: from its attributes, else from its neighbours or the length
+// of the presentation. *duration is -1 when it is not known. 0 when the start is known, -1 when it is not.
+static int period_times( const XmlNode *mpd, int p, int64_t *start, int64_t *duration )
+{
+	int n = xml_count( mpd, "Period" ), i;
+	int64_t s = 0, end = 0;
+
+	for( i = 0; i <= p; i++ ) {
+		const XmlNode *per = xml_child_at( mpd, "Period", i );
+		const char *a = xml_attr( per, "start" ), *dur = xml_attr( per, "duration" );
+		const XmlNode *next = i + 1 < n ? xml_child_at( mpd, "Period", i + 1 ) : NULL;
+
+		if( a )
+			s = parse_duration( a ) < 0 ? 0 : parse_duration( a );
+		else if( i > 0 ) {
+			if( end < 0 )
+				return -1;
+			s = end;
+		} else
+			s = 0;
+		if( dur )
+			end = parse_duration( dur ) < 0 ? -1 : s + parse_duration( dur );
+		else if( next && xml_attr( next, "start" ) && parse_duration( xml_attr( next, "start" ) ) >= 0 )
+			end = parse_duration( xml_attr( next, "start" ) );
+		else if( !next && xml_attr( mpd, "mediaPresentationDuration" ) && parse_duration( xml_attr( mpd, "mediaPresentationDuration" ) ) >= 0 )
+			end = parse_duration( xml_attr( mpd, "mediaPresentationDuration" ) );
+		else
+			end = -1;
+	}
+	*start = s;
+	if( duration )
+		*duration = end >= 0 ? end - s : -1;
+	return 0;
+}
+
+static HLS_MEDIA *generate_at( Dash *d, const XmlNode *mpd, int period_index, int aset_index, int rep_index, int64_t *timescale, int64_t *pto )
 {
 	Context c;
-	const XmlNode *period = xml_child_at( mpd, "Period", 0 );
+	const XmlNode *period = xml_child_at( mpd, "Period", period_index );
 	const XmlNode *aset = xml_child_at( period, "AdaptationSet", aset_index );
 	const XmlNode *rep = xml_child_at( aset, "Representation", rep_index );
 	HLS_MEDIA *m;
@@ -737,13 +786,8 @@ static HLS_MEDIA *generate_at( Dash *d, const XmlNode *mpd, int aset_index, int 
 	type = xml_attr( mpd, "type" );
 	c.live = type && !strcmp( type, "dynamic" );
 	c.now_ms = utc_ms( d );
-	c.period_start_ms = xml_attr( period, "start" ) ? parse_duration( xml_attr( period, "start" ) ) : 0;
-	if( c.period_start_ms < 0 )
-		c.period_start_ms = 0;
-	c.period_ms = xml_attr( period, "duration" ) ? parse_duration( xml_attr( period, "duration" ) ) :
-		xml_attr( mpd, "mediaPresentationDuration" ) ? parse_duration( xml_attr( mpd, "mediaPresentationDuration" ) ) : -1;
-	if( c.period_ms >= 0 && !xml_attr( period, "duration" ) )
-		c.period_ms -= c.period_start_ms;
+	if( period_times( mpd, period_index, &c.period_start_ms, &c.period_ms ) < 0 )
+		return NULL;
 
 	// BaseURL elements nest: MPD, Period, AdaptationSet, Representation
 	c.base = strdup( d->url );
@@ -773,6 +817,10 @@ static HLS_MEDIA *generate_at( Dash *d, const XmlNode *mpd, int aset_index, int 
 	else if( inherited( &c, "SegmentBase" ) )
 		ret = media_from_sidx( d, &c, m, &cap );
 	free( c.base );
+	if( timescale )
+		*timescale = c.timescale;
+	if( pto )
+		*pto = c.pto;
 	if( ret < 0 || !m->nb_segments ) {
 		hls_media_free( m );
 		return NULL;
@@ -803,12 +851,145 @@ static HLS_MEDIA *generate_at( Dash *d, const XmlNode *mpd, int aset_index, int 
 	return m;
 }
 
+#define MAX_INIT_BYTES  (1024 * 1024)
+
+// Whether two initialization segments are the same bytes
+static int same_init( Dash *d, const HLS_FILE *a, const HLS_FILE *b )
+{
+	size_t na = 0, nb = 0;
+	uint8_t *da, *db;
+	int same;
+
+	if( a->url && b->url && !strcmp( a->url, b->url ) && a->offset == b->offset && a->length == b->length )
+		return 1;
+	if( !a->url || !b->url )
+		return 0;
+	da = hls_http_get( d->io.http, d->io.interrupt, d->io.opaque, a->url, a->offset, a->length, MAX_INIT_BYTES, &na, NULL );
+	db = hls_http_get( d->io.http, d->io.interrupt, d->io.opaque, b->url, b->offset, b->length, MAX_INIT_BYTES, &nb, NULL );
+	same = da && db && na == nb && !memcmp( da, db, na );
+	av_free( da );
+	av_free( db );
+	return same;
+}
+
+// The time scale (mdhd) of the first track of an initialization segment, 0 when it has none
+static int64_t init_timescale( const uint8_t *d, size_t n )
+{
+	size_t off = 0, end = n;
+	static const char *path[] = { "moov", "trak", "mdia", "mdhd" };
+	int level;
+
+	for( level = 0; level < 4; level++ ) {
+		int found = 0;
+		while( off + 8 <= end ) {
+			uint32_t sz = ((uint32_t)d[off] << 24) | (d[off + 1] << 16) | (d[off + 2] << 8) | d[off + 3];
+			if( sz < 8 || sz > end - off )
+				return 0;
+			if( !memcmp( d + off + 4, path[level], 4 ) ) {
+				found = 1;
+				break;
+			}
+			off += sz;
+		}
+		if( !found )
+			return 0;
+		if( level == 3 ) {
+			size_t at = off + 8 + (d[off + 8] == 1 ? 20 : 12);      // version, flags, times, then the time scale
+			return at + 4 <= end ? (int64_t)(((uint32_t)d[at] << 24) | (d[at + 1] << 16) | (d[at + 2] << 8) | d[at + 3]) : 0;
+		}
+		end = off + (((uint32_t)d[off] << 24) | (d[off + 1] << 16) | (d[off + 2] << 8) | d[off + 3]);
+		off += 8;
+	}
+	return 0;
+}
+
+// Whether the time scale of a manifest is the one of the media: the shift of a period is counted in it
+static int timescale_ok( Dash *d, const HLS_FILE *init, int64_t timescale )
+{
+	size_t n = 0;
+	uint8_t *buf;
+	int64_t media;
+
+	if( !init->url )
+		return 0;
+	buf = hls_http_get( d->io.http, d->io.interrupt, d->io.opaque, init->url, init->offset, init->length, MAX_INIT_BYTES, &n, NULL );
+	media = buf ? init_timescale( buf, n ) : 0;
+	av_free( buf );
+	return media == timescale;
+}
+
+// The segments of a representation. Several periods (an on demand stream) are one timeline: the segments of the
+// later periods are added to the ones of the first, a segment shifted in time by where its period starts, and its
+// tfdt by dash_filter() to match. This is only done when the periods are alike, which was checked when the manifest
+// was opened (match_periods(): the same codecs and size in every period) and, with d->verify, here: the same
+// initialization segment, because the demuxer of a quality is given the one of the first period only.
 static HLS_MEDIA *generate( Dash *d, const XmlNode *mpd, int track, int variant, int cached )
 {
 	const VariantRef *ref = &d->refs[track][variant];
+	int np = xml_count( mpd, "Period" ), p, i;
+	int64_t ts0 = 0, pto0 = 0, start0 = 0, end_ms = 0;
+	HLS_MEDIA *m;
 
 	(void)cached;
-	return generate_at( d, mpd, ref->aset, ref->rep );
+	m = generate_at( d, mpd, 0, ref->aset, ref->rep, &ts0, &pto0 );
+	if( !m || np <= 1 )
+		return m;
+	if( !ref->later || ts0 <= 0 || period_times( mpd, 0, &start0, NULL ) < 0 ) {
+		d->why = "several periods that cannot be joined";
+		goto fail;
+	}
+	if( d->verify && m->nb_maps && !timescale_ok( d, &m->maps[0], ts0 ) ) {
+		d->why = "the time scale of the manifest is not the one of the media";
+		goto fail;
+	}
+	for( p = 1; p < np; p++ ) {
+		int64_t ts = 0, pto = 0, start, shift_ms, shift_ticks;
+		HLS_MEDIA *mp = generate_at( d, mpd, p, ref->later[p - 1].aset, ref->later[p - 1].rep, &ts, &pto );
+		HLS_SEGMENT *grown;
+
+		if( !mp || ts != ts0 || period_times( mpd, p, &start, NULL ) < 0 || mp->nb_maps != m->nb_maps ) {
+			d->why = "periods that do not match";
+			hls_media_free( mp );
+			goto fail;
+		}
+		if( d->verify && m->nb_maps && !same_init( d, &m->maps[0], &mp->maps[0] ) ) {
+			d->why = "periods with different initialization segments";
+			hls_media_free( mp );
+			goto fail;
+		}
+		shift_ms = start - start0;
+		shift_ticks = pto0 - pto + (int64_t)((double)shift_ms * (double)ts0 / 1000.0 + 0.5);
+		if( m->nb_segments + mp->nb_segments > MAX_SEGMENTS ||
+				!(grown = realloc( m->segments, (size_t)(m->nb_segments + mp->nb_segments) * sizeof(*grown) )) ) {
+			hls_media_free( mp );
+			goto fail;
+		}
+		m->segments = grown;
+		for( i = 0; i < mp->nb_segments; i++ ) {
+			HLS_SEGMENT *seg = &m->segments[m->nb_segments++];
+			*seg = mp->segments[i];
+			seg->time_ms += shift_ms;
+			seg->ts_shift = shift_ticks;
+			seg->map = m->nb_maps ? 0 : -1;
+			if( seg->duration_ms > m->target_ms )
+				m->target_ms = seg->duration_ms;
+		}
+		mp->nb_segments = 0;            // the addresses are the media's now
+		hls_media_free( mp );
+	}
+	// numbered one after the other, as the numbers of the periods start over
+	for( i = 0; i < m->nb_segments; i++ ) {
+		int64_t end = m->segments[i].time_ms + m->segments[i].duration_ms;
+		m->segments[i].seq = i;
+		if( end > end_ms )
+			end_ms = end;
+	}
+	m->first_seq = 0;
+	m->total_ms = end_ms - m->segments[0].time_ms;
+	return m;
+fail:
+	hls_media_free( m );
+	return NULL;
 }
 
 // ---------------------------------------------------------------- manifest
@@ -849,6 +1030,71 @@ static HLS_MEDIA *dash_load( STREAM_MANIFEST *sm, int track, int variant, int fo
 	return media;
 }
 
+static uint32_t be32( const uint8_t *p )
+{
+	return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+
+// Adds the shift of a segment to the tfdt of its fragments: the timestamps of the later periods go on where the
+// ones before stop. -1 when there is no tfdt to change.
+static int dash_filter( STREAM_MANIFEST *sm, int track, int variant, const HLS_SEGMENT *segment, uint8_t **data, size_t *size )
+{
+	uint8_t *buf = *data;
+	size_t n = *size, off = 0;
+	int changed = 0;
+
+	(void)sm; (void)track; (void)variant;
+	if( !segment->ts_shift )
+		return 0;
+	while( off + 8 <= n ) {
+		uint64_t sz = be32( buf + off );
+		size_t header = 8, p;
+
+		if( sz == 1 && off + 16 <= n ) {
+			sz = ((uint64_t)be32( buf + off + 8 ) << 32) | be32( buf + off + 12 );
+			header = 16;
+		} else if( sz == 0 )
+			sz = n - off;
+		if( sz < header || sz > n - off )
+			return -1;
+		if( !memcmp( buf + off + 4, "moof", 4 ) ) {
+			for( p = off + header; p + 8 <= off + sz; ) {
+				uint32_t tsz = be32( buf + p );
+				size_t q;
+				if( tsz < 8 || tsz > off + sz - p )
+					return -1;
+				if( !memcmp( buf + p + 4, "traf", 4 ) ) {
+					for( q = p + 8; q + 8 <= p + tsz; ) {
+						uint32_t bsz = be32( buf + q );
+						if( bsz < 8 || bsz > p + tsz - q )
+							return -1;
+						if( !memcmp( buf + q + 4, "tfdt", 4 ) && bsz >= 16 ) {
+							if( buf[q + 8] == 1 && bsz >= 20 ) {
+								int64_t t = (int64_t)(((uint64_t)be32( buf + q + 12 ) << 32) | be32( buf + q + 16 )) + segment->ts_shift;
+								if( t < 0 )
+									return -1;
+								buf[q + 12] = t >> 56; buf[q + 13] = t >> 48; buf[q + 14] = t >> 40; buf[q + 15] = t >> 32;
+								buf[q + 16] = t >> 24; buf[q + 17] = t >> 16; buf[q + 18] = t >> 8; buf[q + 19] = t;
+								changed = 1;
+							} else if( buf[q + 8] == 0 ) {
+								int64_t t = (int64_t)be32( buf + q + 12 ) + segment->ts_shift;
+								if( t < 0 || t > 0xffffffffLL )
+									return -1;
+								buf[q + 12] = t >> 24; buf[q + 13] = t >> 16; buf[q + 14] = t >> 8; buf[q + 15] = t;
+								changed = 1;
+							}
+						}
+						q += bsz;
+					}
+				}
+				p += tsz;
+			}
+		}
+		off += sz;
+	}
+	return changed ? 0 : -1;
+}
+
 static void dash_destroy( STREAM_MANIFEST *sm )
 {
 	Dash *d = sm->priv;
@@ -856,8 +1102,12 @@ static void dash_destroy( STREAM_MANIFEST *sm )
 
 	if( !d )
 		return;
-	for( i = 0; i < MANIFEST_TRACKS; i++ )
+	for( i = 0; i < MANIFEST_TRACKS; i++ ) {
+		int k;
+		for( k = 0; d->refs[i] && k < d->nb_refs[i]; k++ )
+			free( d->refs[i][k].later );
 		free( d->refs[i] );
+	}
 	xml_free( d->root );
 	free( d->audio_language );
 	free( d->audio_title );
@@ -994,7 +1244,7 @@ static void dash_text_sources( Dash *d, const XmlNode *period, STREAM_MANIFEST *
 
 			if( codecs && strncmp( codecs, "wvtt", 4 ) && strncmp( codecs, "stpp", 4 ) )
 				continue;
-			m = generate_at( d, d->root, i, 0 );
+			m = generate_at( d, d->root, 0, i, 0, NULL, NULL );
 			if( !m )
 				continue;
 			// only the segments of a presentation that is complete, each a whole file
@@ -1190,6 +1440,140 @@ static int build_track( Dash *d, const XmlNode *period, int audio, int track, HL
 	return 0;
 }
 
+// The width and height a representation says it has
+static void rep_size( const XmlNode *as, const XmlNode *rep, int *w, int *h )
+{
+	*w = (int)attr_int( rep, "width", attr_int( as, "width", attr_int( as, "maxWidth", 0 ) ) );
+	*h = (int)attr_int( rep, "height", attr_int( as, "height", attr_int( as, "maxHeight", 0 ) ) );
+}
+
+// The adaptation set of a period that goes with set `first` of the first period: the best of its kind, and for audio of
+// the same language. -1 when there is none, -2 when it is encrypted.
+static int match_set( const XmlNode *period, const XmlNode *first, int audio )
+{
+	int i, n = xml_count( period, "AdaptationSet" ), best = -1, best_score = -1;
+	const char *lang = xml_attr( first, "lang" );
+
+	for( i = 0; i < n; i++ ) {
+		const XmlNode *as = xml_child_at( period, "AdaptationSet", i );
+		const char *l = xml_attr( as, "lang" );
+		int score;
+
+		if( strcmp( aset_type( as ), audio ? "audio" : "video" ) )
+			continue;
+		if( protected_set( as ) )
+			return -2;
+		if( audio && strcmp( l ? l : "", lang ? lang : "" ) )
+			continue;
+		score = score_set( as, audio );
+		if( score > best_score ) {
+			best_score = score;
+			best = i;
+		}
+	}
+	return best;
+}
+
+// The representation of `as` that is rep `rep0` (number index0) of `as0` in another period: the same id, else the same
+// place, with the same codecs and size. -1 when there is none.
+static int match_rep( const XmlNode *as0, const XmlNode *rep0, int index0, const XmlNode *as )
+{
+	const char *id0 = xml_attr( rep0, "id"), *c0 = rep_codecs( as0, rep0 );
+	int i, n = xml_count( as, "Representation"), w0, h0;
+
+	rep_size( as0, rep0, &w0, &h0 );
+	for( i = 0; i < n; i++ ) {
+		const XmlNode *rep = xml_child_at( as, "Representation", i );
+		const char *id = xml_attr( rep, "id" ), *c = rep_codecs( as, rep );
+		int w, h;
+
+		if( id0 && id ? strcmp( id0, id ) : i != index0 )
+			continue;
+		rep_size( as, rep, &w, &h );
+		if( (c0 || c) && (!c0 || !c || strcmp( c0, c )) )
+			return -1;
+		return w == w0 && h == h0 ? i : -1;
+	}
+	return -1;
+}
+
+// Drops the variants of a track that keep[] says not to keep
+static void keep_variants( Dash *d, HLS_MASTER *m, int track, const char *keep )
+{
+	int k, j = 0;
+
+	for( k = 0; k < m->nb_variants; k++ ) {
+		if( keep[k] ) {
+			m->variants[j] = m->variants[k];
+			d->refs[track][j] = d->refs[track][k];
+			j++;
+		} else {
+			free( m->variants[k].url );
+			free( m->variants[k].codecs );
+			free( d->refs[track][k].later );
+		}
+	}
+	m->nb_variants = j;
+	d->nb_refs[track] = j;
+}
+
+// Several periods: each variant of the first one has to be there in all the others, alike
+static int match_periods( Dash *d, STREAM_MANIFEST *sm, const char **why )
+{
+	int np = xml_count( d->root, "Period" ), track, k, p;
+
+	for( track = 0; track < MANIFEST_TRACKS; track++ ) {
+		HLS_MASTER *m = sm->tracks[track];
+		const XmlNode *as0;
+		char *keep;
+		int *sets;
+
+		if( !m )
+			continue;
+		as0 = xml_child_at( xml_child( d->root, "Period" ), "AdaptationSet", d->refs[track][0].aset );
+		sets = calloc( np, sizeof(*sets) );
+		keep = calloc( m->nb_variants, 1 );
+		if( !sets || !keep ) {
+			free( sets );
+			free( keep );
+			*why = "error";
+			return -1;
+		}
+		for( p = 1; p < np; p++ ) {
+			sets[p] = match_set( xml_child_at( d->root, "Period", p ), as0, track == MANIFEST_AUDIO );
+			if( sets[p] == -2 )
+				*why = "encrypted";
+		}
+		for( k = 0; k < m->nb_variants; k++ ) {
+			VariantRef *ref = &d->refs[track][k];
+			const XmlNode *rep0 = xml_child_at( xml_child_at( xml_child( d->root, "Period" ), "AdaptationSet", ref->aset ), "Representation", ref->rep );
+
+			ref->later = calloc( np - 1, sizeof(*ref->later) );
+			keep[k] = ref->later != NULL;
+			for( p = 1; p < np && keep[k]; p++ ) {
+				const XmlNode *as = sets[p] >= 0 ? xml_child_at( xml_child_at( d->root, "Period", p ), "AdaptationSet", sets[p] ) : NULL;
+				int rep = as ? match_rep( as0, rep0, ref->rep, as ) : -1;
+
+				if( rep < 0 )
+					keep[k] = 0;
+				else {
+					ref->later[p - 1].aset = sets[p];
+					ref->later[p - 1].rep = rep;
+				}
+			}
+		}
+		keep_variants( d, m, track, keep );
+		free( sets );
+		free( keep );
+		if( !m->nb_variants ) {
+			if( !strcmp( *why, "error" ) )
+				*why = "periods that do not match";
+			return -1;
+		}
+	}
+	return 0;
+}
+
 STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const char **why_not )
 {
 	STREAM_MANIFEST *sm = calloc( 1, sizeof(*sm) );
@@ -1208,6 +1592,7 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 	}
 	sm->priv = d;
 	sm->load = dash_load;
+	sm->filter = dash_filter;
 	sm->destroy = dash_destroy;
 	d->io = *io;
 	d->audio_track = io->audio_track;
@@ -1220,13 +1605,13 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 	av_free( text );
 	if( !d->root || strcmp( d->root->name, "MPD" ) )
 		goto fail;
-	if( xml_count( d->root, "Period" ) != 1 ) {
-		why = "several periods";
-		goto fail;
-	}
 	period = xml_child( d->root, "Period" );
 	type = xml_attr( d->root, "type" );
 	sm->live = type && !strcmp( type, "dynamic" );
+	if( !period || (xml_count( d->root, "Period" ) > 1 && sm->live) ) {
+		why = period ? "several periods in a live stream" : "no period";
+		goto fail;
+	}
 	upd = xml_attr( d->root, "minimumUpdatePeriod" );
 	d->update_ms = upd && parse_duration( upd ) > 0 ? (int)parse_duration( upd ) : DEFAULT_UPDATE_MS;
 	if( d->update_ms < 1000 )
@@ -1241,9 +1626,34 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 		why = "no usable video or audio";
 		goto fail;
 	}
+	if( xml_count( d->root, "Period" ) > 1 && match_periods( d, sm, &why ) < 0 )
+		goto fail;
 	// every variant is checked now so that what cannot be played is known before playback starts
 	for( i = 0; i < MANIFEST_TRACKS; i++ ) {
-		if( sm->tracks[i] ) {
+		if( !sm->tracks[i] )
+			continue;
+		if( xml_count( d->root, "Period" ) > 1 ) {
+			// the periods have to be joinable, for each variant: the ones that are not are left out
+			HLS_MASTER *m = sm->tracks[i];
+			char *keep = calloc( m->nb_variants, 1 );
+			int k;
+
+			if( !keep )
+				goto fail;
+			d->verify = 1;
+			for( k = 0; k < m->nb_variants; k++ ) {
+				HLS_MEDIA *probe = dash_load( sm, i, k, 0 );
+				keep[k] = probe != NULL;
+				hls_media_free( probe );
+			}
+			d->verify = 0;
+			keep_variants( d, m, i, keep );
+			free( keep );
+			if( !m->nb_variants ) {
+				why = d->why ? d->why : "unsupported segment addressing";
+				goto fail;
+			}
+		} else {
 			HLS_MEDIA *probe = dash_load( sm, i, sm->tracks[i]->nb_variants - 1, 0 );
 			if( !probe ) {
 				why = "unsupported segment addressing";
@@ -1252,7 +1662,8 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 			hls_media_free( probe );
 		}
 	}
-	dash_text_sources( d, period, sm );
+	if( xml_count( d->root, "Period" ) == 1 )
+		dash_text_sources( d, period, sm );
 	sm->audio_language = d->audio_language ? strdup( d->audio_language ) : NULL;
 	sm->audio_title = d->audio_title ? strdup( d->audio_title ) : NULL;
 	// the choices go to the manifest, which frees them

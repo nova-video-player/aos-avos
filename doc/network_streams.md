@@ -37,6 +37,18 @@ DASH at the same time, for HLS with the segment of the same media sequence numbe
 (`STREAM_MANIFEST.sequence_aligned`; the fetcher uses it when the audio playlist has that segment and it is
 about as long, else the audio starts near its own live edge).
 
+## Several DASH periods
+
+An on demand DASH presentation with several periods is played as one timeline (`generate()` in `dash.c`) when the
+periods are alike: every period has each quality that is played (same representation id, same codecs and size),
+the time scale of the manifest is the one in the `mdhd` of the media, and the initialization segment is the same
+bytes in every period (the demuxer of a quality gets the one of the first period). This is checked when the
+manifest is opened, per quality; qualities that do not fit are left out, and if none is left (or the stream is
+live) the stream goes to the fallback. The segments of a later period are shifted in time by where the period
+starts, are numbered on, and have `HLS_SEGMENT.ts_shift` set: `dash_filter()` adds it to the `tfdt` of their
+fragments (`presentationTimeOffset` of the periods is taken into account). Periods with other encodings (ad
+breaks) are not joined, that needs the decoder to be reconfigured. Subtitles of such a manifest are not read.
+
 ## What the engine reports to the app
 
 The qualities and the audio languages of the manifest go to the app with the other track metadata:

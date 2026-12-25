@@ -47,6 +47,8 @@ typedef struct {
 	int64_t  time_ms;           // start on the timeline of the stream
 	int      map;               // index in HLS_MEDIA.maps, -1 when none
 	int      discontinuity;     // the segment follows a discontinuity
+	int64_t  ts_shift;          // to add to the timestamps in the segment (tfdt of fragmented MP4), in the time scale of
+	                            // the media. DASH: the segments of a later period. 0 for the others
 } HLS_SEGMENT;
 
 typedef struct {

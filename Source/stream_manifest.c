@@ -235,8 +235,11 @@ STREAM_MANIFEST *hls_manifest_open( const char *url, const STREAM_MANIFEST_IO *i
 
 			sm->audio_choices[i].language = c->language ? strdup( c->language ) : NULL;
 			sm->audio_choices[i].name = c->name ? strdup( c->name ) : NULL;
+			// the renditions of one group are encoded alike, and go with the same qualities
+			sm->audio_choices[i].compatible = !strcmp( c->group ? c->group : "", r->group ? r->group : "" );
 		}
 		sm->nb_audio_choices = n;
+		sm->audio_active = chosen + 1;
 	}
 	// The media sequence numbers of the playlists of one stream are the same on the usual origins: the
 	// audio then starts with the segment the video does (the fetcher checks that it is as long)

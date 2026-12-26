@@ -41,10 +41,15 @@ int         adaptive_stream_subtitles( const ADAPTIVE_STREAM *s, const char **la
 int         adaptive_stream_write_subtitle( ADAPTIVE_STREAM *s, int index, int64_t media_start_ms, const char *path );
 
 // What the stream offers besides what it plays: the qualities, the best first (see adaptive_fetch_qualities()), and the
-// audio in other languages in the order ADAPTIVE_FETCH_PARAMS.audio_track counts them from 1. The texts are valid until
+// audio in other languages that the app has to open the stream again for, with the number audio_track takes (counted from 1). The texts are valid until
 // the stream is closed. Both return how many were put in the arrays.
 int         adaptive_stream_qualities( const ADAPTIVE_STREAM *s, HLS_QUALITY *out, int max );
-int         adaptive_stream_audio_choices( const ADAPTIVE_STREAM *s, const char **languages, const char **names, int max );
+int         adaptive_stream_audio_choices( const ADAPTIVE_STREAM *s, const char **languages, const char **names, int *numbers, int max );
+
+// The parser lists an audio stream for each choice that is encoded like the one played, and tells which it plays: from the
+// next packets on they are those of that choice (position_us, on the time of the packets, is where the player is, -1 if unknown).
+// adaptive_stream_audio_choices() leaves these out: numbers are the audio_track values of the others.
+int         adaptive_stream_select_audio( ADAPTIVE_STREAM *s, int stream_index, int64_t position_us );
 
 int     adaptive_stream_read( ADAPTIVE_STREAM *s, AVPacket *packet );
 int     adaptive_stream_seek( ADAPTIVE_STREAM *s, int64_t ts_us );

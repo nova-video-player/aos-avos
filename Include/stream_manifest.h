@@ -30,6 +30,8 @@
 typedef struct {
 	char *language;               // may be NULL
 	char *name;                   // may be NULL
+	int   compatible;             // encoded like the audio that is played (same codec, rate, channels; for HLS the same group):
+	                              // the stream can switch to it while playing, without another manifest
 } STREAM_AUDIO_CHOICE;
 
 enum { MANIFEST_VIDEO = 0, MANIFEST_AUDIO = 1, MANIFEST_TRACKS = 2 };
@@ -44,6 +46,7 @@ struct STREAM_MANIFEST {
 	char       *audio_title;
 	STREAM_AUDIO_CHOICE *audio_choices;   // all of them, in the order audio_track counts them
 	int         nb_audio_choices;
+	int         audio_active;     // which of them is played, counted from 1 like audio_track, 0 when there are none
 	SUB_SOURCE *subs;             // subtitle files the manifest lists, nb_subs of them
 	int         nb_subs;
 	// The segments of a quality of a track, a new object. force: reload a live manifest

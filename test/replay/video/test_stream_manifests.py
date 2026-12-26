@@ -108,6 +108,13 @@ v1.m3u8
 '''
 
 
+# a second group of audio, encoded another way: it can only be played by opening the stream again
+HLS_MASTER_GROUPS = HLS_MASTER.replace('#EXT-X-STREAM-INF:BANDWIDTH=2000000', '''#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="b",NAME="Francais",LANGUAGE="fr",URI="fr.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.64001f,ec-3",AUDIO="b"
+v.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000''',1)
+
+
 def hls_media(sequence, count, ended):
     lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:4', '#EXT-X-MEDIA-SEQUENCE:%d' % sequence]
     for i in range(count):
@@ -188,7 +195,9 @@ static void dump( STREAM_MANIFEST *m )
 		printf("sub %d lang %s init %s segments %d first %s url %s\n", i, m->subs[i].language ? m->subs[i].language : "-", m->subs[i].init ? m->subs[i].init : "-", m->subs[i].nb_segments,
 				m->subs[i].nb_segments ? m->subs[i].segments[0] : "-", m->subs[i].url);
 	for( int i = 0; i < m->nb_audio_choices; i++ )
-		printf("choice %d %s %s\n", i + 1, m->audio_choices[i].language ? m->audio_choices[i].language : "-", m->audio_choices[i].name ? m->audio_choices[i].name : "-");
+		printf("choice %d %s %s compatible %d\n", i + 1, m->audio_choices[i].language ? m->audio_choices[i].language : "-", m->audio_choices[i].name ? m->audio_choices[i].name : "-",
+			m->audio_choices[i].compatible);
+	printf("audio_active %d\n", m->audio_active);
 	printf("live %d aligned %d audio_language %s title %s\n", m->live, m->sequence_aligned, m->audio_language ? m->audio_language : "-", m->audio_title ? m->audio_title : "-");
 	for( t = 0; t < MANIFEST_TRACKS; t++ ) {
 		if( !m->tracks[t] ) { printf("track %d none\n", t); continue; }
@@ -349,6 +358,9 @@ class StreamManifestTest(unittest.TestCase):
                          '/live/en.m3u8': hls_media(7, 3, False), '/live/es.m3u8': hls_media(7, 3, False),
                          '/vod/master.m3u8': HLS_MASTER, '/vod/v.m3u8': hls_media(0, 3, True), '/vod/v1.m3u8': hls_media(0, 3, True),
                          '/vod/en.m3u8': hls_media(0, 3, True), '/vod/es.m3u8': hls_media(0, 3, True),
+                         '/grp/master.m3u8': HLS_MASTER_GROUPS, '/grp/v.m3u8': hls_media(0, 3, True), '/grp/v1.m3u8': hls_media(0, 3, True),
+                         '/grp/en.m3u8': hls_media(0, 3, True), '/grp/es.m3u8': hls_media(0, 3, True), '/grp/fr.m3u8': hls_media(0, 3, True),
+                         '/langs_ec3.mpd': MPD_LANGS.replace('<Representation id="a2" bandwidth="64000" codecs="mp4a.40.2"', '<Representation id="a2" bandwidth="64000" codecs="ec-3"'),
                          '/ll.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"'),
                          '/live.mpd': live_mpd('', ''),
                          '/llt.mpd': live_mpd('availabilityTimeOffset="1.5"', 'availabilityTimeComplete="false"', '<SegmentTimeline><S t="0" d="2000" r="-1"/></SegmentTimeline>')}
@@ -471,6 +483,30 @@ class StreamManifestTest(unittest.TestCase):
         self.assertIn('track 0 variant 0 bw 2000000 1280x720', out)
         out = self.run_exe('hls', '/vod/master.m3u8', audio_track=2)
         self.assertIn('audio_language es title Castellano', out)
+
+    def test_audio_that_can_be_switched_to(self):
+        # the choices that are encoded like the one played can be switched to while playing (the parser lists them as streams)
+        out = self.run_exe('hls', '/vod/master.m3u8')
+        self.assertIn('choice 1 en English compatible 1', out)
+        self.assertIn('choice 2 es Castellano compatible 1', out)
+        self.assertIn('audio_active 1', out)
+        out = self.run_exe('hls', '/vod/master.m3u8', audio_track=2)
+        self.assertIn('audio_active 2', out)
+        out = self.run_exe('dash', '/langs.mpd')
+        self.assertIn('compatible 1', out.split('choice 2')[0])
+        self.assertIn('choice 2 es Castellano compatible 1', out)
+        self.assertIn('audio_active 1', out)
+        self.assertIn('audio_active 2', self.run_exe('dash', '/langs.mpd', audio_track=2))
+        # another group (HLS) or another codec (DASH) is not: the stream has to be opened again for it
+        out = self.run_exe('hls', '/grp/master.m3u8')
+        self.assertIn('choice 3 fr Francais compatible 0', out)
+        self.assertIn('choice 2 es Castellano compatible 1', out)
+        out = self.run_exe('hls', '/grp/master.m3u8', audio_track=3)
+        self.assertIn('audio_active 3', out)
+        self.assertIn('choice 1 en English compatible 0', out)
+        out = self.run_exe('dash', '/langs_ec3.mpd')
+        self.assertIn('choice 1 en - compatible 1', out)
+        self.assertIn('choice 2 es Castellano compatible 0', out)
 
     def test_hls_live_separate_audio(self):
         # a live stream with separate audio is played too: the audio starts with the segment the video does

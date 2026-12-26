@@ -394,6 +394,7 @@ int avos_mp_fillmetadata(avos_mp_t *mp, int type, uint64_t size, ID3_TAG *id3_ta
 			gap_key = AVOS_MP_METADATA_AUDIO_ALTERNATIVE + i * AVOS_MP_METADATA_AUDIO_ALTERNATIVE_MAX;
 			ADD_STR(gap_key + AVOS_MP_METADATA_AUDIO_ALTERNATIVE_LANGUAGE, av->audio_alt[i].language);
 			ADD_STR(gap_key + AVOS_MP_METADATA_AUDIO_ALTERNATIVE_NAME, av->audio_alt[i].name);
+			ADD_INT(gap_key + AVOS_MP_METADATA_AUDIO_ALTERNATIVE_TRACK, av->audio_alt[i].track);
 		}
 	}
 

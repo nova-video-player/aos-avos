@@ -31,11 +31,25 @@ used: <why>`. The fetcher can be turned off with the debug parameter `ffhf`.
 ## Separate audio
 
 A master playlist with audio renditions, DASH audio sets and Smooth audio streams are played by two
-fetchers (`adaptive_stream.c`): one for the video qualities, one for the audio language (one quality, no
-switching), read as one stream by packet time. A live stream starts the audio where the video starts: for
+fetchers (`adaptive_stream.c`): one for the video qualities, one for the audio language (one quality), read as
+one stream by packet time. A live stream starts the audio where the video starts: for
 DASH at the same time, for HLS with the segment of the same media sequence number
 (`STREAM_MANIFEST.sequence_aligned`; the fetcher uses it when the audio playlist has that segment and it is
 about as long, else the audio starts near its own live edge).
+
+### Switching the audio while playing
+
+The audio choices that are encoded like the one played (`STREAM_AUDIO_CHOICE.compatible`: HLS the same group,
+DASH the same codecs, sampling rate and channels) are listed by the parser as audio streams, with the language
+and name of the manifest, so the audio menu of the app shows them as any other tracks and `setAudioTrack` is
+the way to switch. The parser tells the fetcher which stream it plays (`_sync_audio_choice()`, before a read or a
+seek); `switch_audio()` opens the manifest again with that `audio_track` (the audio of a manifest is chosen when it
+is opened), starts a new audio fetcher at the position of the player and drops the old one. Seekable streams are
+then seeked a second back by the engine (`stream_parser_set_audio_stream`), live streams are not, which is why the
+position is given. The audio that was announced has to be what comes (codec, rate, channels), else the old audio
+goes on under the new name and a warning is logged. The other choices (another group or codec) are reported as
+`AUDIO_ALTERNATIVE` and need the stream to be opened again with `extra_audio_track`. Smooth Streaming lists one
+audio stream only.
 
 ## Several DASH periods
 
@@ -59,8 +73,8 @@ The qualities and the audio languages of the manifest go to the app with the oth
 |---|---|
 | `NB_STREAM_VARIANT` (9003) | Number of qualities, best first. |
 | `STREAM_VARIANT` (40000) + `i * 4` + field | Field 0 width, 1 height, 2 bandwidth (the `BANDWIDTH` of the manifest, bit/s), 3 codec family (0 unknown, 1 H.264, 2 HEVC). |
-| `NB_AUDIO_ALTERNATIVE` (9004) | Number of audio languages, in the order `extra_audio_track` counts them. |
-| `AUDIO_ALTERNATIVE` (41000) + `i * 2` + field | Field 0 language (string), 1 name (string). |
+| `NB_AUDIO_ALTERNATIVE` (9004) | Number of audio languages that need the stream to be opened again (the others are audio tracks). |
+| `AUDIO_ALTERNATIVE` (41000) + `i * 4` + field | Field 0 language (string), 1 name (string), 2 the `extra_audio_track` that plays it (from 1). |
 
 They are only present while the fetcher reads the manifest (so not when FFmpeg's demuxer plays a
 fixed quality); the app keeps what it received. The app does not read the manifest itself.
@@ -74,7 +88,7 @@ HTTP headers):
 |---|---|
 | `extra_hls_max_height` | Preferred maximum height in automatic quality (default: 1080, 0 for no limit). |
 | `extra_hls_bandwidth`, `extra_hls_height` | Play one quality only: the `BANDWIDTH` (and height) reported above. |
-| `extra_audio_track` | The audio language to play, from 1, in the reported order. Chosen when opening; there is no switching while playing. |
+| `extra_audio_track` | The audio language to play, from 1, as `AUDIO_ALTERNATIVE` field 2 says. Chosen when opening. Languages that are encoded like it are switched to while playing, as audio tracks. |
 
 ## Subtitles of a manifest
 

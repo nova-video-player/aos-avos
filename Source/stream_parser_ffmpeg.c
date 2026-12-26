@@ -231,6 +231,7 @@ typedef struct FF_PRIV
 	int 		last_audio_time;
 
 	ADAPTIVE_STREAM	*hls;	// the stream is played by the segment fetcher (adaptive_stream.c) instead of an FFmpeg demuxer
+	int		hls_audio_stream;	// the audio stream the fetcher was last told the parser plays, -1 for none
 
 	int		apid;
 	int		vpid;
@@ -1355,6 +1356,7 @@ static void _stream_choices( ADAPTIVE_STREAM *hls, AV_PROPERTIES *av )
 {
 	HLS_QUALITY qualities[STREAM_VARIANT_MAX];
 	const char *languages[STREAM_AUDIO_ALT_MAX], *names[STREAM_AUDIO_ALT_MAX];
+	int numbers[STREAM_AUDIO_ALT_MAX];
 	int i, n = adaptive_stream_qualities( hls, qualities, STREAM_VARIANT_MAX );
 
 	av->variants = n;
@@ -1364,17 +1366,31 @@ static void _stream_choices( ADAPTIVE_STREAM *hls, AV_PROPERTIES *av )
 		av->variant[i].bandwidth = qualities[i].bandwidth > INT_MAX ? INT_MAX : (int)qualities[i].bandwidth;
 		av->variant[i].codec = qualities[i].codec;
 	}
-	n = adaptive_stream_audio_choices( hls, languages, names, STREAM_AUDIO_ALT_MAX );
+	n = adaptive_stream_audio_choices( hls, languages, names, numbers, STREAM_AUDIO_ALT_MAX );
 	av->audio_alts = n;
 	for( i = 0; i < n; i++ ) {
 		snprintf( av->audio_alt[i].language, sizeof(av->audio_alt[i].language), "%s", languages[i] ? languages[i] : "" );
 		snprintf( av->audio_alt[i].name, sizeof(av->audio_alt[i].name), "%s", names[i] ? names[i] : "" );
+		av->audio_alt[i].track = numbers[i];
 	}
 serprintf( "FFMPEG: stream offers %d qualities and %d audio languages\r\n", av->variants, av->audio_alts );
 }
 
 static const char *_manifest_sub_language( void *ctx, int index );
 static int _manifest_sub_write( void *ctx, int index, int64_t media_start_ms, const char *path );
+
+// The segment fetcher lists the audio it can switch to as audio streams and reads the segments of the one the player plays
+static void _sync_audio_choice( STREAM *s )
+{
+	int stream = s->audio->valid ? s->audio->stream : -1;
+	int64_t position_us;
+
+	if( !ff_p->hls || stream < 0 || stream == ff_p->hls_audio_stream )
+		return;
+	ff_p->hls_audio_stream = stream;
+	position_us = ((int64_t)stream_get_current_time( s, NULL ) + ff_p->start_time) * AV_TIME_BASE / 1000;
+	adaptive_stream_select_audio( ff_p->hls, stream, position_us );
+}
 
 static int _open( STREAM *s, int buffer_size, int flags )
 {
@@ -1386,6 +1402,7 @@ DBGS serprintf("FFMPEG: open: %s, buffer_size: %d\r\n", s->src.url, buffer_size)
 	}
 	
 	memset( ff_p, 0, sizeof( FF_PRIV ) );
+	ff_p->hls_audio_stream = -1;
 	av_init_props( ff_p );
 	ff_p->s = s;
 	
@@ -2377,6 +2394,7 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 	int diag_video_queue = trace_demux ? queue_packets(&ff_p->vq) : -1;
 	int64_t diag_bytes_before = trace_demux && fmt->pb ? fmt->pb->bytes_read : -1;
 	slow_call_diag_t demux_diag = slow_call_diag_begin(trace_demux);
+	_sync_audio_choice( s );
 	int result = ff_p->hls ? adaptive_stream_read( ff_p->hls, &packet ) : av_read_frame(fmt, &packet);
 	slow_call_diag_end(demux_diag, "av_read_frame", result,
 		demux_diag.active && fmt->pb && diag_bytes_before >= 0 ? fmt->pb->bytes_read - diag_bytes_before : -1,
@@ -2618,6 +2636,7 @@ DBGP serprintf("FFMPEG: new pos: %lld\r\n", new_pos );
 	int64_t seek_min    = dir == STREAM_SEEK_FORWARD ? new_pos : INT64_MIN;
 	int64_t seek_max    = dir == STREAM_SEEK_BACKWARD ? new_pos : INT64_MAX;
 
+	_sync_audio_choice( s );
 	int ret = ff_p->hls ? adaptive_stream_seek( ff_p->hls, new_pos ) :
 		avformat_seek_file( fmt, -1, seek_min, new_pos, seek_max, av_flags);
 

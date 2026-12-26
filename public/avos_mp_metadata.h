@@ -106,7 +106,8 @@ enum {
 	// metadata_id		= k_audio_alternative + (alternative_id * k_audio_alternative_max) + field
 	AVOS_MP_METADATA_AUDIO_ALTERNATIVE_LANGUAGE	= 0, // String
 	AVOS_MP_METADATA_AUDIO_ALTERNATIVE_NAME		= 1, // String
-	AVOS_MP_METADATA_AUDIO_ALTERNATIVE_MAX		= 2,
+	AVOS_MP_METADATA_AUDIO_ALTERNATIVE_TRACK	= 2, // Integer: what extra_audio_track takes (counted from 1)
+	AVOS_MP_METADATA_AUDIO_ALTERNATIVE_MAX		= 4,
 
 	AVOS_MP_METADATA_AUDIO_TRACK			= 20000,
 	// handle multiple audio track attributes:

@@ -69,6 +69,7 @@ typedef struct {
 	char              *audio_title;
 	STREAM_AUDIO_CHOICE choices[MAX_AUDIO_LANGS];   // the languages, as audio_track counts them
 	int                nb_choices;
+	int                active_choice;     // the one that is played, counted from 1
 	VariantRef        *refs[MANIFEST_TRACKS];
 	int                nb_refs[MANIFEST_TRACKS];
 	// the sidx of a representation does not change, keep it
@@ -1320,6 +1321,20 @@ static void dash_text_sources( Dash *d, const XmlNode *period, STREAM_MANIFEST *
 	}
 }
 
+// What decides whether audio can be switched to while it plays: the codec, the sampling rate and the channels
+static void audio_key( const XmlNode *as, char *out, size_t size )
+{
+	const XmlNode *rep = xml_child( as, "Representation" );
+	const XmlNode *channels = rep ? xml_child( rep, "AudioChannelConfiguration" ) : NULL;
+	const char *codecs = rep ? rep_codecs( as, rep ) : NULL, *value;
+
+	if( !channels )
+		channels = xml_child( as, "AudioChannelConfiguration" );
+	value = channels ? xml_attr( channels, "value" ) : NULL;
+	snprintf( out, size, "%s|%lld|%s", codecs ? codecs : "", rep ? (long long)attr_int( rep, "audioSamplingRate", attr_int( as, "audioSamplingRate", 0 ) ) : 0,
+		value ? value : "" );
+}
+
 static int build_track( Dash *d, const XmlNode *period, int audio, int track, HLS_MASTER **out, const char **why )
 {
 	int i, best = -1, best_score = -1, n = xml_count( period, "AdaptationSet" );
@@ -1386,6 +1401,15 @@ static int build_track( Dash *d, const XmlNode *period, int audio, int track, HL
 			d->choices[k].name = slot_label && slot_label->text ? strdup( slot_label->text ) : NULL;
 		}
 		d->nb_choices = nb_slots;
+		d->active_choice = pick + 1;
+		{
+			char ref[160], other[160];
+			audio_key( xml_child_at( period, "AdaptationSet", slot_set[pick] ), ref, sizeof(ref) );
+			for( k = 0; k < nb_slots; k++ ) {
+				audio_key( xml_child_at( period, "AdaptationSet", slot_set[k] ), other, sizeof(other) );
+				d->choices[k].compatible = !strcmp( ref, other );
+			}
+		}
 		best = slot_set[pick];
 		as = xml_child_at( period, "AdaptationSet", best );
 		lang = xml_attr( as, "lang" );
@@ -1671,6 +1695,7 @@ STREAM_MANIFEST *dash_open( const char *url, const STREAM_MANIFEST_IO *io, const
 	if( sm->audio_choices ) {
 		memcpy( sm->audio_choices, d->choices, d->nb_choices * sizeof(*sm->audio_choices) );
 		sm->nb_audio_choices = d->nb_choices;
+		sm->audio_active = d->active_choice;
 		d->nb_choices = 0;
 	}
 	return sm;

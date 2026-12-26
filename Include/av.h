@@ -737,6 +737,7 @@ typedef struct {
 typedef struct {
 	char		language[16];		// the tag of the manifest, may be empty
 	char		name[64];		// may be empty
+	int		track;			// what option extra_audio_track takes to play it, counted from 1
 } STREAM_AUDIO_ALT;
 
 typedef struct _av_props {
@@ -756,7 +757,7 @@ typedef struct _av_props {
 
 	int		variants;
 	STREAM_VARIANT	variant[STREAM_VARIANT_MAX];
-	int		audio_alts;		// in the order option extra_audio_track counts them, from 1
+	int		audio_alts;		// the audio that needs the stream to be opened again (extra_audio_track): the rest is in audio[]
 	STREAM_AUDIO_ALT audio_alt[STREAM_AUDIO_ALT_MAX];
 
 	int		fonts;          // unused today (no "current selection" concept for

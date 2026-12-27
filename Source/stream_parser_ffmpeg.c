@@ -1762,6 +1762,55 @@ static void _dovi_process_packet(VIDEO_PROPERTIES *video, AVPacket *packet)
 	free(au);
 }
 
+/*
+ * FFmpeg only sets AV_PKT_FLAG_KEY for AV1 key frames that are shown. aomenc
+ * --enable-keyframe-filtering=2 codes every key frame with show_frame=0, followed
+ * by a shown overlay frame in the same temporal unit, so no packet is ever flagged
+ * and playback never starts. Return 1 when the packet has a sequence header, then a
+ * hidden key frame, then a shown frame. Requiring the sequence header is meant to
+ * exclude forward key frames, which are not safe places to start decoding.
+ */
+static int _av1_has_hidden_key(const uint8_t *p, int size)
+{
+	int seen_seq = 0, seen_key = 0;
+
+	while (size > 0) {
+		int type = (p[0] >> 3) & 0x0F;
+		int pos  = (p[0] & 0x04) ? 2 : 1;	// extension byte
+		uint64_t len = 0;
+
+		if (p[0] & 0x02) {			// obu_has_size_field: leb128
+			int i;
+			for (i = 0; i < 8; i++) {
+				if (pos >= size) return 0;
+				uint8_t b = p[pos++];
+				len |= (uint64_t)(b & 0x7F) << (i * 7);
+				if (!(b & 0x80)) break;
+			}
+			if (i == 8) return 0;
+		} else {
+			if (pos > size) return 0;
+			len = size - pos;
+		}
+		if (len > (uint64_t)(size - pos)) return 0;
+
+		if (type == 1) {			// OBU_SEQUENCE_HEADER
+			seen_seq = 1;
+		} else if ((type == 3 || type == 6) && len > 0) {	// OBU_FRAME_HEADER, OBU_FRAME
+			uint8_t h = p[pos];
+			int show_existing = h >> 7;
+			int frame_type    = (h >> 5) & 3;	// 0: KEY_FRAME
+			int show_frame    = (h >> 4) & 1;
+
+			if (seen_key && (show_existing || show_frame)) return 1;
+			if (!show_existing && !show_frame && frame_type == 0 && seen_seq) seen_key = 1;
+		}
+		p    += pos + (int)len;
+		size -= pos + (int)len;
+	}
+	return 0;
+}
+
 static int enqueue_media_packet(STREAM *s, AVQueue *q, AVPacket *packet, int audio_starved)
 {
 	int64_t budget = MAX(ff_p->buffer_size, 1024 * 1024);
@@ -1952,6 +2001,9 @@ DBGP2 serprintf("VIDEO      dts/pts %8lld/%8lld  %s  %02X %02X %02X %02X\r\n", _
 DBGC4 serprintf("VIDEO      dts/pts %8lld/%8lld  %s  %02X %02X %02X %02X\r\n", _get_video_timestamp(s, &packet, packet.dts), _get_video_timestamp(s, &packet, packet.pts), (packet.flags & AV_PKT_FLAG_KEY) ? "I" : " ",
 										packet.data[0], packet.data[1],packet.data[2],packet.data[3]  );
 		_dovi_process_packet(s->video, &packet);
+		if (s->video->codec_id == AV_CODEC_ID_AV1 && !(packet.flags & AV_PKT_FLAG_KEY) &&
+		    _av1_has_hidden_key(packet.data, packet.size))
+			packet.flags |= AV_PKT_FLAG_KEY;
 		if (enqueue_media_packet(s, &ff_p->vq, &packet, audio_starved)) goto QueueError;
 		if (timestamp) *timestamp = use_pts ? _get_video_timestamp(s, &packet, packet.pts) : _get_video_timestamp(s, &packet, packet.dts);
 

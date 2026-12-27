@@ -49,6 +49,8 @@ int         adaptive_stream_audio_choices( const ADAPTIVE_STREAM *s, const char 
 // The parser lists an audio stream for each choice that is encoded like the one played, and tells which it plays: from the
 // next packets on they are those of that choice (position_us, on the time of the packets, is where the player is, -1 if unknown).
 // adaptive_stream_audio_choices() leaves these out: numbers are the audio_track values of the others.
+// Returns 1 when the audio was swapped (what was queued of the old one is out of date), 0 when there was nothing to do,
+// -1 when it could not be swapped (the old audio goes on).
 int         adaptive_stream_select_audio( ADAPTIVE_STREAM *s, int stream_index, int64_t position_us );
 
 int     adaptive_stream_read( ADAPTIVE_STREAM *s, AVPacket *packet );

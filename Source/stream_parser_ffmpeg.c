@@ -1389,7 +1389,10 @@ static void _sync_audio_choice( STREAM *s )
 		return;
 	ff_p->hls_audio_stream = stream;
 	position_us = ((int64_t)stream_get_current_time( s, NULL ) + ff_p->start_time) * AV_TIME_BASE / 1000;
-	adaptive_stream_select_audio( ff_p->hls, stream, position_us );
+	// the audio queued so far is the language that was played: when the new one stands in, it goes (a seek, the way a
+	// seekable stream gets here, clears it as well), the new one is read from the position that is played
+	if( adaptive_stream_select_audio( ff_p->hls, stream, position_us ) > 0 )
+		_flush_packets( &ff_p->aq, "AUD" );
 }
 
 static int _open( STREAM *s, int buffer_size, int flags )

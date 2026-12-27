@@ -637,6 +637,8 @@ fail:
 
 // The parser plays the audio stream stream_index (a stream of the context this gave it), from position_us on the time of the
 // packets, -1 when it does not know. Its packets then come from the segments of the choice that stands for it.
+// Returns 1 when the audio was swapped (what the caller queued of the old one is out of date), 0 when there was nothing to do
+// and -1 when it could not be, the old audio then goes on.
 int adaptive_stream_select_audio( ADAPTIVE_STREAM *s, int stream_index, int64_t position_us )
 {
 	int i, choice = 0;
@@ -651,7 +653,7 @@ int adaptive_stream_select_audio( ADAPTIVE_STREAM *s, int stream_index, int64_t 
 	s->audio_wanted = choice;
 	// packets carry the stream the parser plays, also when the switch fails: then it is the old audio, but heard
 	s->audio_index = stream_index;
-	return switch_audio( s, choice, position_us );
+	return switch_audio( s, choice, position_us ) < 0 ? -1 : 1;
 }
 
 int adaptive_stream_seek( ADAPTIVE_STREAM *s, int64_t ts_us )

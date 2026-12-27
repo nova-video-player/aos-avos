@@ -115,4 +115,10 @@ void    adaptive_fetch_quality( const ADAPTIVE_FETCH *fetch, int *height, int64_
 
 void    adaptive_fetch_close( ADAPTIVE_FETCH **fetch );
 
+
+// The key frames of the video carry the codec extradata of their quality (AV_PKT_DATA_NEW_EXTRADATA) and its size, as
+// this entry of the packet's AV_PKT_DATA_STRINGS_METADATA ("1280x720"), so that the decoder can be set up again when
+// the quality changes.
+#define ADAPTIVE_VIDEO_SIZE "adaptive_video_size"
+
 #endif

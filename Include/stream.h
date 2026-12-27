@@ -279,6 +279,7 @@ typedef struct STREAM_CDATA
 	UINT64 		pos;
 	
 	AV_PROPERTIES	*changed;
+	int		video_reopen;	// with changed: the video decoder is opened again even if the size and profile that the engine knows of are the same
 } STREAM_CDATA;
 
 // forward declare CBE

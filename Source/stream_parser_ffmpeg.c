@@ -2846,6 +2846,76 @@ static STREAM_CHUNK *_peek_n_audio_chunk(STREAM *s, int n, UCHAR **data )
 	return sc;
 }
 
+// ***********************************************************
+//
+//	_adaptive_video_changed
+//
+//	The fetcher tells the size and the codec extradata of the quality a key frame belongs to (see add_video_params()
+//	in adaptive_fetch.c). When they are not those the engine has, the engine is given the new ones with the key frame:
+//	a quality with another size or profile has its decoder opened again, as for any stream whose video properties change.
+//	Returns 1 when that is to be done, 0 when what the decoder has will do (a quality of the same size and profile,
+//	the parameter sets in the packets take care of the rest).
+//
+// ***********************************************************
+static int ff_reconfigure = 1;
+
+DECLARE_DEBUG_PARAM( "ffrc", ff_reconfigure );
+
+// The bytes of an avcC or hvcC that say which profile and level the stream is: it is the same decoder if they are.
+static int extra_profile_differs( int hevc, const uint8_t *a, int a_size, const uint8_t *b, int b_size )
+{
+	int n = hevc ? 13 : 4;      // configurationVersion, then profile, compatibility and level (HEVC: space, tier, ... level)
+
+	if( a_size < n || b_size < n )
+		return a_size != b_size;
+	return memcmp( a + 1, b + 1, n - 1 ) != 0;
+}
+
+static int _adaptive_video_changed( STREAM *s, const AVPacket *packet )
+{
+	VIDEO_PROPERTIES *video = ff_p->video;
+	size_t extra_size = 0, meta_size = 0;
+	const uint8_t *extra, *meta;
+	const uint8_t *old;
+	int old_size, width = 0, height = 0, hevc, reopen;
+	AVDictionary *dict = NULL;
+	AVDictionaryEntry *size;
+
+	if( !ff_reconfigure || !ff_p->hls || !video )
+		return 0;
+	if( video->format != VIDEO_FORMAT_H264 && video->format != VIDEO_FORMAT_HEVC )
+		return 0;
+	meta  = av_packet_get_side_data( packet, AV_PKT_DATA_STRINGS_METADATA, &meta_size );
+	extra = av_packet_get_side_data( packet, AV_PKT_DATA_NEW_EXTRADATA, &extra_size );
+	if( !meta || !extra || extra_size == 0 || extra_size > sizeof( video->extraData ) )
+		return 0;
+	if( av_packet_unpack_dictionary( meta, meta_size, &dict ) < 0 )
+		return 0;
+	size = av_dict_get( dict, ADAPTIVE_VIDEO_SIZE, NULL, 0 );
+	if( !size || sscanf( size->value, "%dx%d", &width, &height ) != 2 )
+		width = height = 0;
+	av_dict_free( &dict );
+	if( width <= 0 || height <= 0 )
+		return 0;
+	old      = video->extraDataSize ? video->extraData : video->extraData2;
+	old_size = video->extraDataSize ? video->extraDataSize : video->extraDataSize2;
+	if( width == video->width && height == video->height && old_size == (int)extra_size && old && !memcmp( old, extra, extra_size ) )
+		return 0;
+	hevc   = video->format == VIDEO_FORMAT_HEVC;
+	reopen = width != video->width || height != video->height ||
+			extra_profile_differs( hevc, old, old_size, extra, (int)extra_size );
+	// the properties the engine is to get: what it had, with the new size and extradata (it works out the rest
+	// from them, as when it opened the stream)
+	video->width  = width;
+	video->height = height;
+	memcpy( video->extraData, extra, extra_size );
+	video->extraDataSize  = (int)extra_size;
+	video->extraData2     = NULL;
+	video->extraDataSize2 = 0;
+serprintf( "FFMPEG: video quality is now %dx%d%s\n", width, height, reopen ? ", decoder to be opened again" : "" );
+	return reopen ? 1 : 0;
+}
+
 // ************************************************************
 //
 //	_get_video_cdata
@@ -2908,6 +2978,11 @@ DBGC8  serprintf("V    siz %6d  pos %8lld %d tim %8d  pkt %6d  %8d\r\n", packet-
 			if( changed ) {
 				cdata->changed = &ff_p->av;
 			}
+		}
+		// a quality of an adaptive stream that needs another decoder setup (size, profile)
+		if( !cdata->changed && ff_p->hls && _adaptive_video_changed( s, packet ) ) {
+			cdata->changed = &ff_p->av;
+			cdata->video_reopen = 1;
 		}
 	}
 

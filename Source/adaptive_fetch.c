@@ -23,7 +23,9 @@
 #include "hls_params.h"
 #include "hls_playlist.h"
 
+#include <libavcodec/avcodec.h>
 #include <libavutil/avstring.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/mem.h>
 #include <libavutil/opt.h>
 #include <libavutil/time.h>
@@ -1479,6 +1481,39 @@ static void feed_free( Feed *fd )
 
 // ---------------------------------------------------------------- demuxers
 
+// What the consumer is told of the video it gets: with the key frames, the size and the codec extradata (the avcC or
+// hvcC) of the quality they belong to. The consumer compares it with what it has, so a packet that is dropped on the
+// way does not lose a change. The extradata goes the way FFmpeg gives a new one (AV_PKT_DATA_NEW_EXTRADATA); the size
+// is a string "video_size" ("1280x720") in the metadata of the packet, as AV_PKT_DATA_PARAM_CHANGE would make the
+// decoders of FFmpeg complain.
+static void add_video_params( const AVCodecParameters *par, AVPacket *packet )
+{
+	uint8_t *sd;
+
+	if( par->width <= 0 || par->height <= 0 )
+		return;
+	if( par->extradata_size > 0 && !av_packet_get_side_data( packet, AV_PKT_DATA_NEW_EXTRADATA, NULL ) ) {
+		sd = av_packet_new_side_data( packet, AV_PKT_DATA_NEW_EXTRADATA, par->extradata_size );
+		if( sd )
+			memcpy( sd, par->extradata, par->extradata_size );
+	}
+	if( !av_packet_get_side_data( packet, AV_PKT_DATA_STRINGS_METADATA, NULL ) ) {
+		AVDictionary *dict = NULL;
+		char size[32];
+		size_t n = 0;
+
+		snprintf( size, sizeof(size), "%dx%d", par->width, par->height );
+		if( !av_dict_set( &dict, ADAPTIVE_VIDEO_SIZE, size, 0 ) ) {
+			uint8_t *packed = av_packet_pack_dictionary( dict, &n );
+			if( packed ) {
+				if( av_packet_add_side_data( packet, AV_PKT_DATA_STRINGS_METADATA, packed, n ) < 0 )
+					av_free( packed );
+			}
+		}
+		av_dict_free( &dict );
+	}
+}
+
 static int is_media( enum AVMediaType type )
 {
 	return type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO;
@@ -1704,6 +1739,8 @@ static int read_one( ADAPTIVE_FETCH *f, AVPacket *packet )
 				hls_add_parameter_sets( ctx->streams[index]->codecpar, packet );
 				f->params_sent = 1;
 			}
+			if( ctx->streams[index]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && (packet->flags & AV_PKT_FLAG_KEY) )
+				add_video_params( ctx->streams[index]->codecpar, packet );
 			packet->stream_index = target;
 			return 0;
 		}

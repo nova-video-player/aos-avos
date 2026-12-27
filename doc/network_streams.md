@@ -51,6 +51,19 @@ goes on under the new name and a warning is logged. The other choices (another g
 `AUDIO_ALTERNATIVE` and need the stream to be opened again with `extra_audio_track`. Smooth Streaming lists one
 audio stream only.
 
+## Qualities with another size or profile
+
+Every quality has its own demuxer; its first key frame gets its parameter sets in front (`hls_add_parameter_sets()`).
+The key frames of the video also carry the codec extradata of their quality (`AV_PKT_DATA_NEW_EXTRADATA`) and its
+size (the `adaptive_video_size` entry of `AV_PKT_DATA_STRINGS_METADATA`, `add_video_params()` in `adaptive_fetch.c`).
+The parser compares them with what it gave the engine (`_adaptive_video_changed()` in `stream_parser_ffmpeg.c`).
+When the size or the profile and level differ (H.264 and HEVC), it sets `STREAM_CDATA.changed` and `video_reopen`
+for that key frame, and `_video_props_changed()` in `stream_video.c` closes the video decoder and opens it again
+with the new size and avcC or hvcC (`_video_set_framing()`, the code that does this when a stream is opened).
+Qualities with the same size and profile are left to the parameter sets in the packets. The packets are converted
+with the NAL length of the first quality, so a quality with another length field is not supported. The `ffrc` debug
+parameter set to 0 turns this off.
+
 ## Several DASH periods
 
 An on demand DASH presentation with several periods is played as one timeline (`generate()` in `dash.c`) when the
@@ -61,7 +74,7 @@ manifest is opened, per quality; qualities that do not fit are left out, and if 
 live) the stream goes to the fallback. The segments of a later period are shifted in time by where the period
 starts, are numbered on, and have `HLS_SEGMENT.ts_shift` set: `dash_filter()` adds it to the `tfdt` of their
 fragments (`presentationTimeOffset` of the periods is taken into account). Periods with other encodings (ad
-breaks) are not joined, that needs the decoder to be reconfigured. Subtitles of such a manifest are not read.
+breaks) are not joined: a demuxer is made for each quality, not for each period. Subtitles of such a manifest are not read.
 
 ## What the engine reports to the app
 
@@ -138,4 +151,5 @@ scale of the fragments (`smooth.c` `smooth_text_sources()`).
 - `test_hls_playlist.py`: playlist parsing, the quality list reported to the app, ladders.
 - `test_stream_manifests.py`: DASH and Smooth manifests (timelines, templates, languages, live, low
   latency) against a local HTTP server.
+- `test_adaptive_video_params.py`: what the key frames of two qualities carry (needs an `ffmpeg` with libx264).
 - `test_manifest_subtitles.py`: the subtitle readers and the converter to ASS.

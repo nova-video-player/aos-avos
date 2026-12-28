@@ -845,9 +845,7 @@ static char **subtitle_get_files( char **sub_files, const char *full_path, const
 	if ( tmp ) {
 		*( tmp /*+ 1*/ ) = '\0';	// allow for substrings by terminating before the "."
 	}
-	// dig the names from current directory
-	// use the name of parameter to find out subtitle files. Only ending should
-	// be different
+	const size_t stem_len = strlen( name );
 	DIR *dp = dir_open( path );
 	if ( !dp ) {		//path could point directly to file. Remove everything after last /
 		tmp = strrchr( path, '/' );
@@ -857,13 +855,18 @@ static char **subtitle_get_files( char **sub_files, const char *full_path, const
 		}
 	}
 	if ( dp ) {
-		DIRENT *ep = dir_read( dp );
-		// search the subtitle with following rules
-		// 1. everything until the '.' must be similar
-		// 2. length of filename must be equal to videofile
-		// 3. subtitle file can not be the same file as videofile
-		while ( ep ) {
-			if ( !strncmpNC( name, ep->d_name, strlen( name ) ) ) {
+		for ( DIRENT *ep = dir_read( dp ); ep; ep = dir_read( dp ) ) {
+			// Mirror FileUtils.matchesSubtitleStem. Keep descriptive labels
+			// such as "Film - English.srt" without matching Film 10 for Film 1.
+			if ( stem_len && !strncmpNC( name, ep->d_name, stem_len ) ) {
+				const char *suffix = ep->d_name + stem_len;
+				int label = *suffix == '.' || *suffix == '[' || *suffix == '(';
+				if ( *suffix == ' ' || *suffix == '-' || *suffix == '_' ) {
+					do { ++suffix; } while ( *suffix == ' ' );
+					label = *suffix && !isdigit( (unsigned char)*suffix );
+				}
+				if ( !label )
+					continue;
 				if ( strcmpNC( ep->d_name, file_name ) ) {
 					if ( sub_files ) {
 						sub_files = arealloc( sub_files, ( sub_n + 1 ) * sizeof( *sub_files ) );
@@ -886,8 +889,6 @@ DBG serprintf("%d: %s\r\n", sub_n, sub_files[sub_n] );
 					++sub_n;
 				}
 			}
-			//next file
-			ep = dir_read( dp );
 		}
 
 		dir_close( dp );

@@ -43,6 +43,20 @@ int main(int argc, char **argv)
 	CHECK(files && files->count == 2, "same name and size with different text stays selectable");
 	subtitle_free_files(files);
 
+	if (rename("cache/film.srt", "cache/Film 10.srt") ||
+	    rename("local/film.srt", "local/Film 1 - English.srt")) return 1;
+	files = subtitle_check_files(roots, "Film 1.mkv");
+	CHECK(files && files->count == 1 && !strcmp(files->files->org_name, "local/Film 1 - English.srt"),
+	      "descriptive label matches but a different episode does not");
+	subtitle_free_files(files);
+
+	if (rename("local/Film 1 - English.srt", "local/Film English.srt") ||
+	    rename("cache/Film 10.srt", "cache/Film[eng].srt") ||
+	    link("local/Film English.srt", "local/Film 2.srt")) return 1;
+	files = subtitle_check_files(roots, "Film.mkv");
+	CHECK(files && files->count == 2, "space and bracket labels match without including Film 2");
+	subtitle_free_files(files);
+
 	files = subtitle_check_files(roots, "movie.mp4");
 	CHECK(files && files->count == 2, "same IDX with different SUB images stays selectable");
 	subtitle_free_files(files);

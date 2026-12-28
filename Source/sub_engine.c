@@ -125,6 +125,7 @@ struct SUB_ENGINE {
     // the SAME track isn't a supported use case; switching tracks/files
     // picks up the latest value naturally since open_track() re-reads it).
     char *fonts_dir;          // folder to scan for .ttf/.otf/.ttc, or NULL
+    char *device_locale;      // immutable after creation
     char *default_font_name;  // family name to use as fallback (e.g. for SRT), or NULL
 
     int is_paused;
@@ -218,7 +219,13 @@ static void sub_cond_timedwait_ms(pthread_cond_t *cond, pthread_mutex_t *lock, i
 }
 
 SUB_ENGINE *sub_engine_create(void) {
+    return sub_engine_create_for_locale(NULL);
+}
+
+SUB_ENGINE *sub_engine_create_for_locale(const char *device_locale) {
     SUB_ENGINE *eng = calloc(1, sizeof(SUB_ENGINE));
+    if (!eng) return NULL;
+    eng->device_locale = device_locale ? strdup(device_locale) : NULL;
     eng->gfx_scale = SUB_GFX_SCALE_DEFAULT;     // before the render thread can look at it
 
     // FIX: Initialize mutex and cond BEFORE spawning the thread
@@ -242,6 +249,7 @@ void sub_engine_destroy(SUB_ENGINE *eng) {
     sub_engine_close_track(eng);
     sub_render_gl_destroy(eng->renderer);
     sub_style_destroy(eng->style);
+    free(eng->device_locale);
     free(eng->fonts_dir);
     free(eng->default_font_name);
     pthread_mutex_destroy(&eng->lock);
@@ -437,6 +445,15 @@ int sub_engine_open_track(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, in
                            const uint8_t *codec_private, int codec_private_size,
                            const SUB_EMBEDDED_FONT *embedded_fonts, int embedded_fonts_count,
                            uint64_t *out_generation) {
+    return sub_engine_open_track_lang(eng, format_id, video_w, video_h, codec_private,
+                                      codec_private_size, embedded_fonts, embedded_fonts_count,
+                                      NULL, out_generation);
+}
+
+int sub_engine_open_track_lang(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, int video_h,
+                               const uint8_t *codec_private, int codec_private_size,
+                               const SUB_EMBEDDED_FONT *embedded_fonts, int embedded_fonts_count,
+                               const char *language, uint64_t *out_generation) {
     if (!eng) return -1;
     if (out_generation) *out_generation = 0; // default until the swap below actually succeeds
 
@@ -518,6 +535,8 @@ int sub_engine_open_track(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, in
         .codec_private = codec_private, .codec_private_size = codec_private_size,
         .user_style = eng->style,
         .is_plain_text_format = (format_id == SUB_FMT_SRT), // Tell backend to force styles!
+        .device_locale = eng->device_locale,
+        .language = language,
         .fonts_dir = fonts_dir_snapshot,
         .default_font_name = default_font_snapshot,
         // Passed straight through, same as codec_private above -- no

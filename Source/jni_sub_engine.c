@@ -147,7 +147,21 @@ static void destroy_engine_and_listener(SUB_ENGINE *eng) {
 // --- LIFECYCLE & SURFACE ---
 
 JNIEXPORT jlong JNICALL Java_com_archos_mediacenter_video_player_SubtitleEngine_nativeCreate(JNIEnv *env, jobject thiz) {
-    SUB_ENGINE *eng = sub_engine_create();
+    // Capture the app locale on the Java thread. The renderer never needs JNI.
+    const char *locale = NULL;
+#ifdef __ANDROID__
+    jclass cls = (*env)->FindClass(env, "java/util/Locale");
+    jmethodID current = cls ? (*env)->GetStaticMethodID(env, cls, "getDefault", "()Ljava/util/Locale;") : NULL;
+    jobject value = current ? (*env)->CallStaticObjectMethod(env, cls, current) : NULL;
+    jmethodID tag = value ? (*env)->GetMethodID(env, cls, "toLanguageTag", "()Ljava/lang/String;") : NULL;
+    jstring name = tag ? (*env)->CallObjectMethod(env, value, tag) : NULL;
+    if (name) locale = (*env)->GetStringUTFChars(env, name, NULL);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+#endif
+    SUB_ENGINE *eng = sub_engine_create_for_locale(locale);
+#ifdef __ANDROID__
+    if (locale) (*env)->ReleaseStringUTFChars(env, name, locale);
+#endif
     if (eng) install_change_listener(env, thiz, eng);
     sub_engine_registry_publish(eng);
     return (jlong)(intptr_t)eng;

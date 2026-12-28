@@ -440,6 +440,10 @@ class HostTestCase(unittest.TestCase):
 
 
 class HostNativeTests(HostTestCase):
+    def test_android_fonts(self):
+        """#2110: match Android system faces, with a sans fallback on older devices."""
+        self.build_and_run('android_fonts_test.c', pkgs=['fontconfig'], needs_font=False)
+
     def test_surface_geometry(self):
         """Apply SRT, PGS and VobSub geometry to the player's screen-space examples."""
         self.build_and_run('surface_geometry_test.c', ('Source/sub_format_srt.c', HOST + 'stubs.c'),

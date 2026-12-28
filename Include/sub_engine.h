@@ -24,6 +24,7 @@
 typedef struct SUB_ENGINE SUB_ENGINE;
 
 SUB_ENGINE *sub_engine_create(void);
+SUB_ENGINE *sub_engine_create_for_locale(const char *device_locale);
 void        sub_engine_destroy(SUB_ENGINE *eng);
 
 // `embedded_fonts`/`embedded_fonts_count` are fonts extracted from container
@@ -53,6 +54,11 @@ int sub_engine_open_track(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, in
                            const uint8_t *codec_private, int codec_private_size,
                            const SUB_EMBEDDED_FONT *embedded_fonts, int embedded_fonts_count,
                            uint64_t *out_generation);
+// Same contract, with a language hint for system font fallback at track open.
+int sub_engine_open_track_lang(SUB_ENGINE *eng, SUB_FMT_ID format_id, int video_w, int video_h,
+                               const uint8_t *codec_private, int codec_private_size,
+                               const SUB_EMBEDDED_FONT *embedded_fonts, int embedded_fonts_count,
+                               const char *language, uint64_t *out_generation);
 void sub_engine_close_track(SUB_ENGINE *eng);
 int sub_engine_feed(SUB_ENGINE *eng, const uint8_t *data, int size, int64_t pts_ms, int64_t duration_ms);
 // External SAMI cues still contain HTML character references in their text.

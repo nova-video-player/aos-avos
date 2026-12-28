@@ -327,14 +327,14 @@ static void _get_next_int_sub( STREAM *s, int time )
 				int engine_fmt = sub_fmt_from_format(fmt);
 				SUB_EMBEDDED_FONT embedded_fonts[ATTACHED_FONT_MAX];
 				int embedded_fonts_count = _bridge_embedded_fonts( s, embedded_fonts, ATTACHED_FONT_MAX );
-				sub_engine_open_track(
+				sub_engine_open_track_lang(
 					(SUB_ENGINE*)s->sub_engine,
 					engine_fmt,
 					s->video ? s->video->width  : 0,
 					s->video ? s->video->height : 0,
 					s->subtitle->extraData2,
 					s->subtitle->extraDataSize2,
-					embedded_fonts, embedded_fonts_count,
+					embedded_fonts, embedded_fonts_count, s->subtitle->lang,
 					NULL); // internal track, fed synchronously off this
 						   // thread only -- no checkpointed job to pin
 						   // a generation token to; see sub_engine.h
@@ -356,13 +356,13 @@ static void _get_next_int_sub( STREAM *s, int time )
 				// All ffdec text formats funnel through the SRT wrapper in the engine
 				SUB_EMBEDDED_FONT embedded_fonts[ATTACHED_FONT_MAX];
 				int embedded_fonts_count = _bridge_embedded_fonts( s, embedded_fonts, ATTACHED_FONT_MAX );
-				sub_engine_open_track(
+				sub_engine_open_track_lang(
 					(SUB_ENGINE*)s->sub_engine,
 					SUB_FMT_SRT,
 					s->video ? s->video->width  : 0,
 					s->video ? s->video->height : 0,
 					NULL, 0,
-					embedded_fonts, embedded_fonts_count,
+					embedded_fonts, embedded_fonts_count, s->subtitle->lang,
 					NULL); // internal track -- see the CASE 1 call above
 			}
 
@@ -522,13 +522,23 @@ static void _get_next_ext_sub( STREAM *s, int time )
 				SUB_EMBEDDED_FONT embedded_fonts[ATTACHED_FONT_MAX];
 				int embedded_fonts_count = _bridge_embedded_fonts( s, embedded_fonts, ATTACHED_FONT_MAX );
 				uint64_t track_gen = 0;
-				sub_engine_open_track(
+				// Single-language sidecars often have only a filename hint (film.ja.srt).
+				// Keep it local to font selection, separate from track menu metadata.
+				char language[32] = { 0 };
+				const char *ext = strrchr( s->subtitle->path, '.' );
+				if( !s->subtitle->lang[0] && ext ) {
+					const char *tag = ext;
+					while( tag > s->subtitle->path && tag[-1] != '.' && tag[-1] != '/' ) tag--;
+					if( tag > s->subtitle->path && tag[-1] == '.' && (size_t)(ext - tag) < sizeof(language) )
+						memcpy( language, tag, ext - tag );
+				}
+				sub_engine_open_track_lang(
 					(SUB_ENGINE*)s->sub_engine,
 					engine_fmt,
 					s->video ? s->video->width  : 0,
 					s->video ? s->video->height : 0,
 					NULL, 0, // no codec_private for external files
-					embedded_fonts, embedded_fonts_count,
+					embedded_fonts, embedded_fonts_count, s->subtitle->lang[0] ? s->subtitle->lang : language,
 					&track_gen);
 
 				// Pin this track's generation token to its uni_sub now, on

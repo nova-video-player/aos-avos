@@ -23,6 +23,9 @@
 
 #include "debug.h"
 #include "ssa_geometry.h"
+#ifdef __ANDROID__
+#include "sub_android_fonts.h"
+#endif
 
 #define DBG if(Debug[DBG_SUB])
 
@@ -74,6 +77,9 @@ typedef struct {
     // --- LIVE SYNC VARIABLES ---
     const SUB_USER_STYLE *user_style_ptr;
     int               is_plain_text;
+#ifdef __ANDROID__
+    char              font_locales[128];
+#endif
     ASS_Style_Backup *backups;
     int               num_backups;
     uint32_t          last_serial;
@@ -737,6 +743,12 @@ static int ssa_open(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARAMS *params
         return -1;
     }
     ass_set_message_cb(ctx->library, ass_msg_cb, NULL);
+#ifdef __ANDROID__
+    if (params->is_plain_text_format) {
+        sub_font_locales(ctx->font_locales, sizeof(ctx->font_locales), params->language, params->device_locale);
+        ass_set_fontconfig_fallback(ctx->library, sub_android_font_fallback, ctx->font_locales);
+    }
+#endif
     ass_set_extract_fonts(ctx->library, 1);
 
     ctx->renderer = ass_renderer_init(ctx->library);

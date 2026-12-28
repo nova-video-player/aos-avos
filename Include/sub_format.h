@@ -100,6 +100,8 @@ typedef struct {
                                         * sub_style_snapshot() each frame if
                                         * it wants live updates              */
     int is_plain_text_format;        /* Tells the backend if this was converted from SRT/TXT */
+    const char *device_locale;       /* Android app locale, NULL outside the app. Borrowed during open. */
+    const char *language;            /* Optional track language, also borrowed during open. */
 
     /* --- Custom fonts folder (MX Player / mpv-android style third-party
      * fonts dir) --- Both NULL/empty by default, meaning "feature off,

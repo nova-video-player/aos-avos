@@ -159,7 +159,44 @@ char *subtitle_get_next_line_from_buffer( const char **cursor, const char *end, 
 	return out;
 }
 
-// Streaming single-pass SRT parser: fires cb() per cue as parsed, no linked list or second pass; this is the only path (SRT.parse is NULL below). `poll` is checked every SRT_POLL_INTERVAL lines -- on interruption the loop just stops (caller retries later) and `interrupted` suppresses flushing a genuinely-incomplete trailing cue.
+typedef struct {
+	char text[ LINE_LEN * 2 + 4 ];
+	int start, end;
+} SRT_CUE;
+
+static int srt_append_line( SRT_CUE *cue, const char *text )
+{
+	size_t len = strlen( cue->text );
+	size_t add = strlen( text );
+	if( len + ( len ? 2 : 0 ) + add >= sizeof( cue->text ) ) return 0;
+	if( len ) {
+		memcpy( cue->text + len, "\\N", 2 );
+		len += 2;
+	}
+	memcpy( cue->text + len, text, add + 1 );
+	return 1;
+}
+
+// libass stacks separate bottom-aligned events upwards. Keep consecutive
+// translations with identical timing in one event, in file order. ASS
+// overrides can position an entire event, so leave those cues independent.
+static void srt_queue_cue( SRT_CUE *pending, const SRT_CUE *cue, sub_cue_cb cb, void *ctx )
+{
+	if( !cue->text[0] ) return;
+
+	if( pending->text[0] ) {
+		if( pending->start == cue->start && pending->end == cue->end &&
+		    !strstr( pending->text, "{\\" ) && !strstr( cue->text, "{\\" ) &&
+		    srt_append_line( pending, cue->text ) ) return;
+		// If the group would overflow, emit it intact and start a new one.
+		cb( ctx, pending->text, pending->start, pending->end );
+	}
+	pending->start = cue->start;
+	pending->end = cue->end;
+	strcpy( pending->text, cue->text );
+}
+
+// Streaming single-pass parser. On interruption the caller retries from scratch.
 #define SRT_POLL_INTERVAL 200
 
 static void feed_SRT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_cb poll, void *poll_ctx )
@@ -193,11 +230,9 @@ static void feed_SRT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
 
 	char  _line[ LINE_LEN + 1 ];
 	char *line;
-	char  cue_text[ LINE_LEN * 2 + 4 ];
-	cue_text[0] = '\0';
+	SRT_CUE cue = { 0 }, pending = { 0 };
 
 	int srt_state = SRT_NR;
-	int cue_start = 0, cue_end = 0;
 	char *store = 0;
 	int line_count = 0;
 	int interrupted = 0;
@@ -216,23 +251,20 @@ static void feed_SRT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
 				break;
 			}
 			case SRT_TIME: {
-				if( subtitle_get_srt_time( line, &cue_start, &cue_end ) ) {
+				if( subtitle_get_srt_time( line, &cue.start, &cue.end ) ) {
 					DBG serprintf( "SRT feed: time error line %s\n", line );
 					srt_state = SRT_NR;
 					break;
 				}
-				cue_text[0] = '\0';
+				cue.text[0] = '\0';
 				srt_state   = SRT_TEXT;
 				break;
 			}
 			case SRT_TEXT: {
 				srt_chop( line );
 				if( line[0] == NEW_LINE_CH || line[0] == MS_CURSOR_BEGIN || line[0] == '\0' ) {
-					// Blank line — cue is complete, fire callback
-					if( cue_text[0] ) {
-						cb( ctx, cue_text, cue_start, cue_end );
-					}
-					cue_text[0] = '\0';
+					srt_queue_cue( &pending, &cue, cb, ctx );
+					cue.text[0] = '\0';
 					srt_state   = SRT_NR;
 					break;
 				}
@@ -248,16 +280,7 @@ static void feed_SRT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
 				#endif
 				store = subtitle_clean_formatter( line, 0 ); // clean_tags always 0
 				if( store ) {
-					if( cue_text[0] ) {
-						// Multi-line: append \N separator
-						if( strlen(cue_text) + strlen(store) + 3 < sizeof(cue_text) ) {
-							strcat( cue_text, "\\N" );
-							strcat( cue_text, store );
-						}
-					} else {
-						strncpy( cue_text, store, sizeof(cue_text) - 1 );
-						cue_text[sizeof(cue_text)-1] = '\0';
-					}
+					srt_append_line( &cue, store );
 					afree( store );
 					store = 0;
 				}
@@ -268,7 +291,10 @@ static void feed_SRT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
 	}
 
 	// Flush the trailing cue only at true EOF -- on interruption it may still be incomplete, and a full re-parse will happen next pass anyway.
-	if( !interrupted && cue_text[0] ) cb( ctx, cue_text, cue_start, cue_end );
+	if( !interrupted ) {
+		srt_queue_cue( &pending, &cue, cb, ctx );
+		if( pending.text[0] ) cb( ctx, pending.text, pending.start, pending.end );
+	}
 	if( store ) afree( store );
 	afree( buf );
 }

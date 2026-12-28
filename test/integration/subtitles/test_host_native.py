@@ -506,6 +506,11 @@ class HostNativeTests(HostTestCase):
             self.build_and_run('cached_sidecars_test.c', STREAM_EXT,
                                flags=(*ENGINE_FLAGS, *STREAM_FLAGS), args=(tmp,))
 
+    def test_srt_order(self):
+        """#2115: simultaneous SRT translations read top to bottom in file order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build_and_run('srt_order_test.c', STREAM_EXT, flags=(*ENGINE_FLAGS, *STREAM_FLAGS), args=(tmp,))
+
     def test_ext_reselect_srt(self):
         """#2004: every selection of an external SRT track ends with its cues in the engine (real stack)."""
         self._ext('ext_reselect_test.c', 'srt')

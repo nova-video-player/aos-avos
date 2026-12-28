@@ -105,6 +105,8 @@ static char* generate_dynamic_ass_header(const SUB_USER_STYLE *style, int video_
     }
 
     // Alignment 2 = Bottom-Center. BorderStyle 3 = Tight Box.
+    // Encoding -1 lets libass infer paragraph direction from the text. A fixed
+    // LTR base puts trailing punctuation on the wrong side of RTL dialogue.
     snprintf(header, 2048,
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -112,7 +114,7 @@ static char* generate_dynamic_ass_header(const SUB_USER_STYLE *style, int video_
         "PlayResY: %d\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: Default,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,3,0,0,2,%d,%d,%d,1\n",
+        "Style: Default,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,3,0,0,2,%d,%d,%d,-1\n",
         playres_x, playres_y, font_name, font_size, margin_h, margin_h, margin_v);
 
     return header;

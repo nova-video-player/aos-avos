@@ -36,6 +36,7 @@ static int inspect_srt_header(SUB_FORMAT_BACKEND *be, const SUB_FORMAT_OPEN_PARA
     if (track->n_styles > 0) {
         const ASS_Style *s = &track->styles[track->n_styles - 1];
         equal("SRT bottom center", s->Alignment, 2);
+        equal("SRT automatic paragraph direction", s->Encoding, -1);
         equal("SRT left style margin", s->MarginL, 20);
         equal("SRT right style margin", s->MarginR, 20);
         equal("SRT initial bottom style margin", s->MarginV, 10);

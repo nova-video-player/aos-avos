@@ -1762,20 +1762,155 @@ static void _dovi_process_packet(VIDEO_PROPERTIES *video, AVPacket *packet)
 	free(au);
 }
 
+// Bounds-checked MSB-first reader for AV1 headers: reads zeros past the end, see _av1_overrun().
+typedef struct AV1_BITS {
+	const uint8_t *data;
+	int64_t size;		// in bits
+	int64_t pos;		// in bits
+} AV1_BITS;
+
+static uint32_t _av1_bits(AV1_BITS *b, int count)
+{
+	uint32_t v = 0;
+	while (count-- > 0) {
+		v <<= 1;
+		if (b->pos < b->size) v |= (b->data[b->pos >> 3] >> (7 - (b->pos & 7))) & 1;
+		b->pos++;
+	}
+	return v;
+}
+
+static int _av1_overrun(const AV1_BITS *b)
+{
+	return b->pos > b->size;
+}
+
+// Sequence header fields needed to reach refresh_frame_flags in a key frame header.
+typedef struct AV1_SEQ {
+	int valid;
+	int decoder_model_info;
+	int buffer_removal_time_bits;
+	int op_count;
+	int op_idc[32];
+	int op_decoder_model[32];
+	int frame_id_bits;
+	int force_screen_content_tools;	// 2: signalled per frame
+	int force_integer_mv;		// 2: signalled per frame
+	int order_hint_bits;
+} AV1_SEQ;
+
+// AV1 specification 5.5, sequence_header_obu()
+static void _av1_parse_seq(AV1_SEQ *seq, const uint8_t *data, int size)
+{
+	AV1_BITS bits = { data, (int64_t)size * 8, 0 }, *b = &bits;
+	int delay_bits = 0;
+
+	memset(seq, 0, sizeof(*seq));
+	_av1_bits(b, 3);				// seq_profile
+	_av1_bits(b, 1);				// still_picture
+	if (_av1_bits(b, 1)) return;			// reduced_still_picture_header: no hidden frames
+
+	if (_av1_bits(b, 1)) {				// timing_info_present_flag
+		_av1_bits(b, 32);			// num_units_in_display_tick
+		_av1_bits(b, 32);			// time_scale
+		if (_av1_bits(b, 1)) {			// equal_picture_interval
+			int zeros = 0;			// num_ticks_per_picture_minus_1, uvlc()
+			while (!_av1_bits(b, 1)) {
+				if (++zeros >= 32) return;
+			}
+			_av1_bits(b, zeros);
+		}
+		seq->decoder_model_info = _av1_bits(b, 1);
+		if (seq->decoder_model_info) {
+			delay_bits = _av1_bits(b, 5) + 1;
+			_av1_bits(b, 32);		// num_units_in_decoding_tick
+			seq->buffer_removal_time_bits = _av1_bits(b, 5) + 1;
+			_av1_bits(b, 5);		// frame_presentation_time_length_minus_1
+		}
+	}
+	int initial_display_delay = _av1_bits(b, 1);
+	seq->op_count = _av1_bits(b, 5) + 1;
+	for (int i = 0; i < seq->op_count; i++) {
+		seq->op_idc[i] = _av1_bits(b, 12);
+		if (_av1_bits(b, 5) > 7) _av1_bits(b, 1);	// seq_level_idx, seq_tier
+		if (seq->decoder_model_info) {
+			seq->op_decoder_model[i] = _av1_bits(b, 1);
+			if (seq->op_decoder_model[i]) {
+				_av1_bits(b, delay_bits);	// decoder_buffer_delay
+				_av1_bits(b, delay_bits);	// encoder_buffer_delay
+				_av1_bits(b, 1);		// low_delay_mode_flag
+			}
+		}
+		if (initial_display_delay && _av1_bits(b, 1)) _av1_bits(b, 4);
+	}
+	int width_bits  = _av1_bits(b, 4) + 1;
+	int height_bits = _av1_bits(b, 4) + 1;
+	_av1_bits(b, width_bits);
+	_av1_bits(b, height_bits);
+	if (_av1_bits(b, 1)) {				// frame_id_numbers_present_flag
+		seq->frame_id_bits  = _av1_bits(b, 4) + 2;	// delta_frame_id_length_minus_2
+		seq->frame_id_bits += _av1_bits(b, 3) + 1;	// additional_frame_id_length_minus_1
+	}
+	_av1_bits(b, 3);				// 128x128 superblock, filter_intra, intra_edge_filter
+	_av1_bits(b, 4);				// interintra, masked, warped, dual_filter
+	int order_hint = _av1_bits(b, 1);
+	if (order_hint) _av1_bits(b, 2);		// jnt_comp, ref_frame_mvs
+	seq->force_screen_content_tools = _av1_bits(b, 1) ? 2 : _av1_bits(b, 1);
+	seq->force_integer_mv = 2;
+	if (seq->force_screen_content_tools && !_av1_bits(b, 1))
+		seq->force_integer_mv = _av1_bits(b, 1);
+	if (order_hint) seq->order_hint_bits = _av1_bits(b, 3) + 1;
+	seq->valid = !_av1_overrun(b);
+}
+
+// AV1 specification 5.9.2, uncompressed_header(): refresh_frame_flags of a hidden
+// key frame, or -1. obu_ext is the OBU extension byte, 0 when there is none.
+static int _av1_hidden_key_refresh_flags(const AV1_SEQ *seq, const uint8_t *data, int size, int obu_ext)
+{
+	AV1_BITS bits = { data, (int64_t)size * 8, 0 }, *b = &bits;
+
+	if (!seq->valid) return -1;
+	if (_av1_bits(b, 1)) return -1;			// show_existing_frame
+	if (_av1_bits(b, 2) != 0) return -1;		// frame_type: KEY_FRAME
+	if (_av1_bits(b, 1)) return -1;			// show_frame
+	_av1_bits(b, 3);				// showable_frame, error_resilient_mode, disable_cdf_update
+	int screen_content = seq->force_screen_content_tools;
+	if (screen_content == 2) screen_content = _av1_bits(b, 1);
+	if (screen_content && seq->force_integer_mv == 2) _av1_bits(b, 1);
+	_av1_bits(b, seq->frame_id_bits);		// current_frame_id
+	_av1_bits(b, 1);				// frame_size_override_flag
+	_av1_bits(b, seq->order_hint_bits);
+	if (seq->decoder_model_info && _av1_bits(b, 1)) {	// buffer_removal_time_present_flag
+		int temporal_id = obu_ext >> 5;
+		int spatial_id  = (obu_ext >> 3) & 3;
+		for (int i = 0; i < seq->op_count; i++) {
+			int idc = seq->op_idc[i];
+			if (seq->op_decoder_model[i] &&
+			    (!idc || (((idc >> temporal_id) & 1) && ((idc >> (spatial_id + 8)) & 1))))
+				_av1_bits(b, seq->buffer_removal_time_bits);
+		}
+	}
+	int flags = _av1_bits(b, 8);
+	return _av1_overrun(b) ? -1 : flags;
+}
+
 /*
  * FFmpeg only sets AV_PKT_FLAG_KEY for AV1 key frames that are shown. aomenc
  * --enable-keyframe-filtering=2 codes every key frame with show_frame=0, followed
  * by a shown overlay frame in the same temporal unit, so no packet is ever flagged
  * and playback never starts. Return 1 when the packet has a sequence header, then a
- * hidden key frame, then a shown frame. Requiring the sequence header is meant to
- * exclude forward key frames, which are not safe places to start decoding.
+ * hidden key frame that refreshes every reference slot, then a shown frame.
+ * Forward key frames can also come with a sequence header and a shown frame, but
+ * they keep older references alive and are not safe places to start decoding.
  */
 static int _av1_has_hidden_key(const uint8_t *p, int size)
 {
-	int seen_seq = 0, seen_key = 0;
+	AV1_SEQ seq = { 0 };
+	int seen_key = 0;
 
 	while (size > 0) {
 		int type = (p[0] >> 3) & 0x0F;
+		int ext  = (p[0] & 0x04) && size > 1 ? p[1] : 0;
 		int pos  = (p[0] & 0x04) ? 2 : 1;	// extension byte
 		uint64_t len = 0;
 
@@ -1795,15 +1930,10 @@ static int _av1_has_hidden_key(const uint8_t *p, int size)
 		if (len > (uint64_t)(size - pos)) return 0;
 
 		if (type == 1) {			// OBU_SEQUENCE_HEADER
-			seen_seq = 1;
+			_av1_parse_seq(&seq, p + pos, (int)len);
 		} else if ((type == 3 || type == 6) && len > 0) {	// OBU_FRAME_HEADER, OBU_FRAME
-			uint8_t h = p[pos];
-			int show_existing = h >> 7;
-			int frame_type    = (h >> 5) & 3;	// 0: KEY_FRAME
-			int show_frame    = (h >> 4) & 1;
-
-			if (seen_key && (show_existing || show_frame)) return 1;
-			if (!show_existing && !show_frame && frame_type == 0 && seen_seq) seen_key = 1;
+			if (seen_key && (p[pos] & 0x90)) return 1;	// show_existing_frame or show_frame
+			if (_av1_hidden_key_refresh_flags(&seq, p + pos, (int)len, ext) == 0xFF) seen_key = 1;
 		}
 		p    += pos + (int)len;
 		size -= pos + (int)len;

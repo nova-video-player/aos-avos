@@ -241,6 +241,15 @@ static sfdec_priv_t *sfdec_init(sfdec_codec_t codec,
 
     DBG LOG("sfdec->mCodec %p sfdec->mFormat %p", (void *)sfdec->mCodec, (void *)sfdec->mFormat);
 
+    // TCL #2101: the two size hints restore MEMC on BeyondTV4. Other
+    // devices have shown visual regressions even when configure succeeds.
+    char device[PROP_VALUE_MAX] = {};
+    bool tcl_avc = codec == SFDEC_VIDEO_AVC && sfdec->mNativeWindow &&
+        !(flags & SFDEC_FLAG_DOVI_RESHAPE) && sfdec->width > 0 && sfdec->height > 0 &&
+        __system_property_get("ro.product.device", device) > 0 &&
+        strcmp(device, "BeyondTV4") == 0;
+
+create_decoder:
     if (codec_name) {
         LOG("Grabbing codec by name %s", codec_name);
         sfdec->mCodec = AMediaCodec_createCodecByName(codec_name);
@@ -265,6 +274,11 @@ static sfdec_priv_t *sfdec_init(sfdec_codec_t codec,
         AMediaFormat_setInt64(sfdec->mFormat, "durationUs", duration_us);
     AMediaFormat_setInt32(sfdec->mFormat, "width", sfdec->width);
     AMediaFormat_setInt32(sfdec->mFormat, "height", sfdec->height);
+    if (tcl_avc) {
+        AMediaFormat_setInt32(sfdec->mFormat, "max-width", sfdec->width);
+        AMediaFormat_setInt32(sfdec->mFormat, "max-height", sfdec->height);
+        LOG("BeyondTV4 AVC: adaptive size %dx%d", sfdec->width, sfdec->height);
+    }
     if (input_size > 0)
         AMediaFormat_setInt32(sfdec->mFormat, "max-input-size", input_size);
 
@@ -322,6 +336,16 @@ static sfdec_priv_t *sfdec_init(sfdec_codec_t codec,
     err = AMediaCodec_configure(sfdec->mCodec, sfdec->mFormat, output_window, NULL, 0);
     if (err == AMEDIA_OK)
         err = AMediaCodec_start(sfdec->mCodec);
+    if (err != AMEDIA_OK && tcl_avc) {
+        // Retry once with a fresh decoder and the original format keys.
+        LOG("BeyondTV4 AVC: retrying without adaptive size (%d)", err);
+        tcl_avc = false;
+        AMediaCodec_delete(sfdec->mCodec);
+        sfdec->mCodec = NULL;
+        AMediaFormat_delete(sfdec->mFormat);
+        sfdec->mFormat = NULL;
+        goto create_decoder;
+    }
     if (err != AMEDIA_OK && sfdec->dovi) {
         // Some decoders reject the image reader: MediaTek OMX on Fire OS
         // refuses the output buffers its consumer needs, so start fails.

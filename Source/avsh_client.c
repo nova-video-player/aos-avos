@@ -98,7 +98,7 @@ int main( int argc, char **argv )
 	struct sockaddr_un name;
 	name.sun_family = AF_LOCAL;
 	strcpy( name.sun_path, SERVER );
-	size_t size = strlen( name.sun_path ) + sizeof( name.sun_family );
+	size_t size = offsetof( struct sockaddr_un, sun_path ) + strlen( name.sun_path ) + 1;
 
 #ifdef CONFIG_MEDIACENTER
 	if ( sendto( sock, "ping", strlen("ping") +1 , 0, ( struct sockaddr * ) &name, size ) < 0 ) {

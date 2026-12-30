@@ -47,6 +47,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/dict.h>
+#include <libavutil/avstring.h>
 #include <libavutil/dovi_meta.h>
 #include "video_dovi.h"
 #include "video_dovi_rpu.h"
@@ -116,7 +117,7 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 		for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 			const char *key = src->extra_list[i];
 			const char *value = src->extra_list[i + 1];
-			if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) )
+			if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) || !strncasecmp(key, "extra_audio_", 12) )
 				continue;
 			if( !strcasecmp( key, "User-Agent" ) )
 				user_agent = value;
@@ -132,7 +133,7 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 				for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 					const char *key = src->extra_list[i];
 					const char *value = src->extra_list[i + 1];
-					if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) ||
+					if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) || !strncasecmp(key, "extra_audio_", 12) ||
 							!strcasecmp( key, "User-Agent" ) || !strcasecmp( key, "Referer" ) )
 						continue;
 					offset += snprintf( headers + offset, headers_size - offset,
@@ -170,9 +171,18 @@ typedef struct FD_INPUT {
 	AVIOInterruptCB interrupt;
 } FD_INPUT;
 
+typedef struct {
+	AVFormatContext *format;
+	int stream;
+	int64_t start;
+	int64_t discard_before;
+} FF_EXTERNAL_AUDIO;
+
 typedef struct FF_PRIV
 {
 	AVFormatContext *fmt;
+	FF_EXTERNAL_AUDIO external_audio[AUDIO_TRACK_MAX];
+	int external_audio_count;
 	AVIOContext *fd_io;
 	FD_INPUT *fd_input;
         AVDictionary    *fmt_opts;
@@ -469,6 +479,90 @@ static int is_font_attachment( const char *mimetype, const char *filename )
 //
 // ************************************************************
 // REMARK: cannot use scaling by audio speed there because task is performed once
+static void fill_audio_properties(AUDIO_PROPERTIES *audio, AVStream *st)
+{
+	AVCodecParameters *codecpar = st->codecpar;
+	const AVCodecDescriptor *desc = avcodec_descriptor_get(codecpar->codec_id);
+	AVDictionaryEntry *title = av_dict_get(st->metadata, "title", NULL, 0);
+	AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
+	int gcd = av_gcd(st->time_base.num, st->time_base.den);
+	audio->codec_id	     = codecpar->codec_id;
+	strnZcpy( audio->codec_name, desc ? desc->name : "", AV_NAME_LEN );
+	audio->format        = get_ff_format( codecpar->codec_id, NULL );
+#ifdef CONFIG_DTS
+	if( audio->format == WAVE_FORMAT_DTS && codecpar->profile > 0 ) {
+		int dts_format = DTS_get_format_from_profile( codecpar->profile );
+		if( dts_format != WAVE_FORMAT_DTS ) {
+			audio->format = dts_format;
+			DBG serprintf("stream_parser_ffmpeg: detected DTS profile=%d -> format=%04X\n",
+				codecpar->profile, audio->format);
+		}
+	}
+#endif
+	if( audio->format == WAVE_FORMAT_EAC3 &&
+	    codecpar->profile == AV_PROFILE_EAC3_DDP_ATMOS ) {
+		audio->format = WAVE_FORMAT_E_AC3_JOC;
+		DBG serprintf("stream_parser_ffmpeg: detected EAC3 Atmos (profile=%d)\n",
+			codecpar->profile);
+	}
+
+	if( audio->format == 0 && audio->codec_id ) {
+		audio->format = WAVE_FORMAT_LAVC;
+	}
+
+	audio->stream        = st->index;
+	audio->scale         = st->time_base.num/gcd;
+	audio->rate          = st->time_base.den/gcd;
+DBGP serprintf( "arate=%d; ascale=%d\n", audio->rate, audio->scale );
+	audio->frames        = 0;
+	audio->channels      = codecpar->ch_layout.nb_channels;
+	audio->samplesPerSec = codecpar->sample_rate;
+	audio->bitsPerSample = 0;
+	audio->blockAlign    = codecpar->block_align;
+	audio->bytesPerSec   = codecpar->bit_rate / 8;
+	audio->valid         = 1;
+	//stream_set_audio_name( audio, priv->av.as_max + 1 );
+
+	if (title) {
+		int n = snprintf(audio->name, AV_NAME_LEN, "%s", title->value);
+		if (n >= AV_NAME_LEN) audio->name[AV_NAME_LEN - 1] = '\0';
+	}
+
+	if (lang) {
+		strnZcpy( audio->lang, lang->value, AV_NAME_LEN );
+	}
+
+	audio->disposition = st->disposition;
+
+	if (st->disposition && st->disposition != AV_DISPOSITION_DEFAULT) {
+		if (st->disposition & (AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_VISUAL_IMPAIRED)) {
+			audio->priority = 2;
+		}
+	}
+
+	if ( audio->format == WAVE_FORMAT_IMA ) {
+		audio->samplesPerBlock = 0;
+	}
+
+	if( codecpar->extradata_size ) {
+		if( codecpar->extradata_size <= sizeof( audio->extraData ) ) {
+			audio->extraDataSize = codecpar->extradata_size;
+			memcpy( audio->extraData, codecpar->extradata, audio->extraDataSize  );
+		} else {
+			audio->extraDataSize  = 0;
+			audio->extraDataSize2 = codecpar->extradata_size;
+			audio->extraData2     = codecpar->extradata;
+		}
+	}
+
+	// hack for stupid canon cameras!
+	if ( audio->samplesPerSec == 11024 )
+		audio->samplesPerSec ++;
+
+	//_check_VBR( audio );
+
+}
+
 static int _parse_format( FF_PRIV *priv )
 {
 	AVFormatContext *fmt = priv->fmt;
@@ -535,8 +629,7 @@ DBGP serprintf("\tlanguage   %s -> %s\r\n", lang->value, map_ISO639_code( lang->
 		if (title) {
 DBGP serprintf("\ttitle   %s\r\n", title->value);
 		}
-		int gcd = av_gcd(st->time_base.num, st->time_base.den);
-DBGP serprintf("\tnum/dem    %d/%d\r\n", st->time_base.num/gcd, st->time_base.den/gcd);
+		DBGP serprintf("\tnum/dem    %d/%d\r\n", st->time_base.num, st->time_base.den);
 DBGP serprintf("\tcodec_id   %X\r\n", codecpar->codec_id);
 		const AVCodecDescriptor *desc = avcodec_descriptor_get(codecpar->codec_id);
 DBGP serprintf("\tcodec_name %s\r\n", desc ? desc->name : "");
@@ -874,81 +967,7 @@ DBGP serprintf("\tfps        %5.2f fps(r)\r\n", av_q2d(st->avg_frame_rate));
 			if ( priv->av.as_max < AUDIO_TRACK_MAX ) {
 				AUDIO_PROPERTIES *audio = priv->av.audio + priv->av.as_max;
 
-				audio->codec_id	     = codecpar->codec_id;
-				strnZcpy( audio->codec_name, desc ? desc->name : "", AV_NAME_LEN );
-				audio->format        = get_ff_format( codecpar->codec_id, NULL );
-#ifdef CONFIG_DTS
-				if( audio->format == WAVE_FORMAT_DTS && codecpar->profile > 0 ) {
-					int dts_format = DTS_get_format_from_profile( codecpar->profile );
-					if( dts_format != WAVE_FORMAT_DTS ) {
-						audio->format = dts_format;
-						DBG serprintf("stream_parser_ffmpeg: detected DTS profile=%d -> format=%04X\n",
-							codecpar->profile, audio->format);
-					}
-				}
-#endif
-				if( audio->format == WAVE_FORMAT_EAC3 &&
-				    codecpar->profile == AV_PROFILE_EAC3_DDP_ATMOS ) {
-					audio->format = WAVE_FORMAT_E_AC3_JOC;
-					DBG serprintf("stream_parser_ffmpeg: detected EAC3 Atmos (profile=%d)\n",
-						codecpar->profile);
-				}
-
-				if( audio->format == 0 && audio->codec_id ) {
-					audio->format = WAVE_FORMAT_LAVC;
-				}
-
-				audio->stream        = i;
-				audio->scale         = st->time_base.num/gcd;
-				audio->rate          = st->time_base.den/gcd;
-DBGP serprintf( "arate=%d; ascale=%d\n", audio->rate, audio->scale );
-				audio->frames        = 0;
-				audio->channels      = codecpar->ch_layout.nb_channels;
-				audio->samplesPerSec = codecpar->sample_rate;
-				audio->bitsPerSample = 0;
-				audio->blockAlign    = codecpar->block_align;
-				audio->bytesPerSec   = codecpar->bit_rate / 8;
-				audio->valid         = 1;
-				//stream_set_audio_name( audio, priv->av.as_max + 1 );
-
-				if (title) {
-					int n = snprintf(audio->name, AV_NAME_LEN, "%s", title->value);
-					if (n >= AV_NAME_LEN) audio->name[AV_NAME_LEN - 1] = '\0';
-				}
-
-				if (lang) {
-					strnZcpy( audio->lang, lang->value, AV_NAME_LEN );
-				}
-
-				audio->disposition = st->disposition;
-
-				if (st->disposition && st->disposition != AV_DISPOSITION_DEFAULT) {
-					if (st->disposition & (AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_VISUAL_IMPAIRED)) {
-						audio->priority = 2;
-					}
-				}
-				
-				if ( audio->format == WAVE_FORMAT_IMA ) {
-					audio->samplesPerBlock = 0;
-				}
-
-				if( codecpar->extradata_size ) {
-					if( codecpar->extradata_size <= sizeof( audio->extraData ) ) {
-						audio->extraDataSize = codecpar->extradata_size;
-						memcpy( audio->extraData, codecpar->extradata, audio->extraDataSize  );	
-					} else {
-						audio->extraDataSize  = 0;
-						audio->extraDataSize2 = codecpar->extradata_size;
-						audio->extraData2     = codecpar->extradata;
-					}
-				} 
-				
-				// hack for stupid canon cameras!
-				if ( audio->samplesPerSec == 11024 )
-					audio->samplesPerSec ++;
-				
-				//_check_VBR( audio );
-				
+				fill_audio_properties(audio, st);
 				priv->av.as_max ++;
 				discard = 0;
 			} else {
@@ -1095,6 +1114,75 @@ static int ffmpeg_interrupt_cb(void *ctx)
 	return s && (s->parser_interrupt || stream_abort( s )) ? 1 : 0;
 }
 
+static FF_EXTERNAL_AUDIO *selected_external_audio(STREAM *s)
+{
+	int index = -2 - s->audio->stream;
+	if (!s->audio->valid || index < 0 || index >= ff_p->external_audio_count) return NULL;
+	return &ff_p->external_audio[index];
+}
+
+static void open_external_audio(STREAM *s)
+{
+	if ((ff_p->flags & STREAM_PARSER_THUMB) || !ff_p->av.vs_max || !s->src.extra_list) return;
+
+	for (char **entry = s->src.extra_list; *entry && entry[1] &&
+	     ff_p->av.as_max < AUDIO_TRACK_MAX && !stream_abort(s); entry += 2) {
+		if (strncasecmp(entry[0], "extra_audio_", 12)) continue;
+		const char *separator = strchr(entry[1], '\n');
+		if (!separator || strncmp(entry[1], "http://127.0.0.1:", 17)) continue;
+		char *url = av_strndup(entry[1], separator - entry[1]);
+		AVFormatContext *format = avformat_alloc_context();
+		if (!format || !url) {
+			avformat_free_context(format);
+			av_free(url);
+			continue;
+		}
+		format->interrupt_callback = (AVIOInterruptCB){ffmpeg_interrupt_cb, s};
+		AVDictionary *options = NULL;
+		av_dict_set(&options, "protocol_whitelist", "http,tcp", 0);
+		av_dict_set(&options, "format_whitelist", "ac3,eac3,dts,matroska,webm,mov,mp3,flac,wav,aac,ogg,opus", 0);
+		av_dict_set(&options, "rw_timeout", "2000000", 0);
+		av_dict_set(&options, "analyzeduration", "1000000", 0);
+		int result = avformat_open_input(&format, url, NULL, &options);
+		av_free(url);
+		av_dict_free(&options);
+		if (result >= 0) result = avformat_find_stream_info(format, NULL);
+		if (result < 0 || !format->pb || !(format->pb->seekable & AVIO_SEEKABLE_NORMAL)) {
+			avformat_close_input(&format);
+			continue;
+		}
+		int previous = ff_p->external_audio_count;
+		for (unsigned i = 0; i < format->nb_streams && ff_p->av.as_max < AUDIO_TRACK_MAX; i++) {
+			AVStream *stream = format->streams[i];
+			if (stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO || !stream->time_base.num ||
+			    !stream->time_base.den || !stream->codecpar->sample_rate ||
+			    !avcodec_find_decoder(stream->codecpar->codec_id)) continue;
+			int index = ff_p->external_audio_count++;
+			ff_p->external_audio[index] = (FF_EXTERNAL_AUDIO){format, i,
+				format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time, 0};
+			AUDIO_PROPERTIES *audio = &ff_p->av.audio[ff_p->av.as_max++];
+			fill_audio_properties(audio, stream);
+			audio->stream = -2 - index;
+			// Embedded audio remains the default when both sources are playable.
+			audio->priority = 3;
+			audio->disposition &= ~AV_DISPOSITION_DEFAULT;
+			if (!audio->name[0]) strnZcpy(audio->name, separator + 1, AV_NAME_LEN);
+		}
+		if (previous == ff_p->external_audio_count) avformat_close_input(&format);
+	}
+}
+
+static void close_external_audio(FF_PRIV *priv)
+{
+	for (int i = 0; i < priv->external_audio_count; i++) {
+		AVFormatContext *format = priv->external_audio[i].format;
+		if (!format) continue;
+		for (int j = i + 1; j < priv->external_audio_count; j++)
+			if (priv->external_audio[j].format == format) priv->external_audio[j].format = NULL;
+		avformat_close_input(&priv->external_audio[i].format);
+	}
+}
+
 static void parse_PID_from_query( STREAM *s )
 {
 	int pid;
@@ -1239,6 +1327,7 @@ DBGP serprintf("info\r\n");
 	}
 
 	if (_parse_format(ff_p)) goto ErrorExit4;
+	open_external_audio(s);
 
 	memcpy( &s->av, &ff_p->av, sizeof( AV_PROPERTIES ) );
 
@@ -1307,6 +1396,7 @@ serprintf("FFMPEG: not open!\r\n" );
 		}
 
 
+		close_external_audio(ff_p);
 		ffmpeg_close_fd_input(ff_p);
 
 		_flush_packets( &ff_p->vq, "VID" );
@@ -1976,6 +2066,33 @@ static void clear_seek_read_error(STREAM *s, AVFormatContext *fmt)
 	}
 }
 
+static int parse_external_audio(STREAM *s, FF_EXTERNAL_AUDIO *audio)
+{
+	AVPacket packet = {0};
+	int result = av_read_frame(audio->format, &packet);
+	clear_seek_read_error(s, audio->format);
+	if (result < 0) {
+		if (!s->parser_interrupt && !stream_abort(s) && result != AVERROR(EAGAIN))
+			s->audio_parse_end = 1;
+		av_packet_unref(&packet);
+		return 0;
+	}
+
+	if (packet.stream_index == audio->stream && !s->parser_interrupt && !stream_abort(s)) {
+		AVRational base = audio->format->streams[audio->stream]->time_base;
+		int64_t origin = av_rescale_q(audio->start, AV_TIME_BASE_Q, base);
+		if (packet.pts == AV_NOPTS_VALUE) packet.pts = packet.dts;
+		if (packet.pts != AV_NOPTS_VALUE && packet.pts - origin >= audio->discard_before) {
+			int64_t shift = av_rescale_q(ff_p->start_time, (AVRational){1, 1000}, base) - origin;
+			packet.pts += shift;
+			if (packet.dts != AV_NOPTS_VALUE) packet.dts += shift;
+			result = enqueue_media_packet(s, &ff_p->aq, &packet, 1);
+		}
+	}
+	av_packet_unref(&packet);
+	return result;
+}
+
 static int _parse_once( STREAM *s, int *timestamp)
 {
 	AVFormatContext *fmt = ff_p->fmt;
@@ -2001,7 +2118,12 @@ DBGP serprintf("FFMPEG: wake\r\n");
 	// that case instead of deadlocking with audio starved forever - memory
 	// is bounded by enqueue_media_packet(), including retained keyframes and
 	// the selected subtitle queue.
+	FF_EXTERNAL_AUDIO *external = selected_external_audio(s);
 	int audio_packets = queue_packets(&ff_p->aq);
+	if (external && !ff_p->seeking && !s->audio_parse_end && audio_packets < 24) {
+		if (parse_external_audio(s, external)) return FF_PARSE_ERROR;
+		audio_packets = queue_packets(&ff_p->aq);
+	}
 	int audio_starved = s->audio->valid && audio_packets == 0 && !s->audio_parse_end;
 
 	// Small access units (notably TrueHD) can exhaust the packet count well
@@ -2027,6 +2149,7 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 		}
 		return FF_PARSE_WAIT;
 	}
+
 
 	// Read the next packet, skipping all packets that aren't for this stream
 	AVPacket packet = { 0 };
@@ -2061,7 +2184,8 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 			return FF_PARSE_WAIT;
 		}
 		if (result != AVERROR_EOF) return parser_input_error(s, result, demux_result);
-		s->video_parse_end = s->audio_parse_end = 1;
+		s->video_parse_end = 1;
+		s->audio_parse_end = 1;
 		return FF_PARSE_END;
 	}
 
@@ -2362,6 +2486,18 @@ DBGP serprintf("nokey!  %d\n", ts);
 		serprintf("FFMPEG: seek did not find a usable starting packet\n");
 		if (!stream_abort(s)) parser_read_error(s, AVERROR_INVALIDDATA);
 		return 1;
+	}
+	FF_EXTERNAL_AUDIO *external = selected_external_audio(s);
+	if (external) {
+		int64_t target_ms = TS_TO_RST_TIME(MAX(sc->time, 0), int);
+		AVRational base = external->format->streams[external->stream]->time_base;
+		external->discard_before = av_rescale_q(target_ms, (AVRational){1, 1000}, base);
+		int64_t target = external->start + target_ms * 1000;
+		int err = av_seek_frame(external->format, -1, target, AVSEEK_FLAG_BACKWARD);
+		if (err < 0) {
+			s->audio_parse_end = 1;
+			serprintf("FFMPEG: external audio seek failed (%d)\n", err);
+		}
 	}
 DBGP serprintf("FFMPEG: seek to time %8d  pos %5d  dir %d -> %d/%lld  (took %d)\r\n", time, pos, dir, sc->time, sc->pos, atime() - start ); 
 	if( s->audio->valid ) {

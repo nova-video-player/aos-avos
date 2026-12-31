@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,10 +77,10 @@ struct sfdec_mediacodec
     int64_t last_monotonic;
 
     bool zero_anchor_on_start;
-    int video_frame_rate_den;
-    int video_frame_rate_num;
-    int playback_speed_den;
-    int playback_speed_num;
+    double source_fps;
+    float playback_speed; // Published by the playback control or audio thread.
+    float codec_speed;    // Last speed sent by the video input thread.
+    media_status_t (*set_parameters)(AMediaCodec *, const AMediaFormat *);
     int n_late;
     bool is_paused;
     int64_t pause_start_monotonic;
@@ -234,20 +235,21 @@ static sfdec_priv_t *sfdec_init(sfdec_codec_t codec,
     sfdec->start_off = 0;
     sfdec->start_monotonic = 0;
     sfdec->zero_anchor_on_start = false;
-    sfdec->video_frame_rate_den = video_frame_rate_den;
-    sfdec->video_frame_rate_num = video_frame_rate_num;
-    sfdec->playback_speed_den = 1;
-    sfdec->playback_speed_num = 1;
+    if (video_frame_rate_num > 0 && video_frame_rate_den > 0)
+        sfdec->source_fps = (double)video_frame_rate_num / video_frame_rate_den;
+    sfdec->playback_speed = sfdec->codec_speed = 1.0f;
 
     DBG LOG("sfdec->mCodec %p sfdec->mFormat %p", (void *)sfdec->mCodec, (void *)sfdec->mFormat);
 
-    // TCL #2101: the two size hints restore MEMC on BeyondTV4. Other
-    // devices have shown visual regressions even when configure succeeds.
+    // #2101: on BeyondTV4 the size hints enable motion smoothing for AVC
+    // and MPEG-4 Part 2. Other TVs can accept them but distort the picture.
     char device[PROP_VALUE_MAX] = {};
-    bool tcl_avc = codec == SFDEC_VIDEO_AVC && sfdec->mNativeWindow &&
-        !(flags & SFDEC_FLAG_DOVI_RESHAPE) && sfdec->width > 0 && sfdec->height > 0 &&
-        __system_property_get("ro.product.device", device) > 0 &&
-        strcmp(device, "BeyondTV4") == 0;
+    const bool tcl = (codec == SFDEC_VIDEO_AVC || codec == SFDEC_VIDEO_MPEG4) &&
+        __system_property_get("ro.product.device", device) > 0 && strcmp(device, "BeyondTV4") == 0;
+    const bool adaptive_requested = sfdec->mNativeWindow && sfdec->width > 0 && sfdec->height > 0 &&
+        !(flags & (SFDEC_FLAG_SWDEC | SFDEC_FLAG_DOVI_RESHAPE | SFDEC_FLAG_ADAPTIVE_OFF)) &&
+        ((flags & SFDEC_FLAG_ADAPTIVE_ON) || tcl);
+    bool adaptive_size = adaptive_requested;
 
 create_decoder:
     if (codec_name) {
@@ -274,10 +276,11 @@ create_decoder:
         AMediaFormat_setInt64(sfdec->mFormat, "durationUs", duration_us);
     AMediaFormat_setInt32(sfdec->mFormat, "width", sfdec->width);
     AMediaFormat_setInt32(sfdec->mFormat, "height", sfdec->height);
-    if (tcl_avc) {
+    if (adaptive_size) {
         AMediaFormat_setInt32(sfdec->mFormat, "max-width", sfdec->width);
         AMediaFormat_setInt32(sfdec->mFormat, "max-height", sfdec->height);
-        LOG("BeyondTV4 AVC: adaptive size %dx%d", sfdec->width, sfdec->height);
+        LOG("%s: adaptive size %dx%d (%s)", mime_type, sfdec->width, sfdec->height,
+            flags & SFDEC_FLAG_ADAPTIVE_ON ? "enabled" : "automatic");
     }
     if (input_size > 0)
         AMediaFormat_setInt32(sfdec->mFormat, "max-input-size", input_size);
@@ -285,14 +288,22 @@ create_decoder:
     // "low-latency" is intended for camera/conference pipelines; leaving it off for local video playback to avoid vendor-specific modes.
     // AMediaFormat_setInt32(sfdec->mFormat, "low-latency", 1);
 
-    // Playback speed hint = video fps * playback speed (ceil)
-    if (sfdec->video_frame_rate_den && sfdec->video_frame_rate_num) {
-        int64_t rate_num = (int64_t)sfdec->video_frame_rate_num * sfdec->playback_speed_num;
-        int64_t rate_den = (int64_t)sfdec->video_frame_rate_den * sfdec->playback_speed_den;
-        if (rate_den > 0) {
-            int operating_rate = (int)((rate_num + rate_den - 1) / rate_den);
-            if (operating_rate > 0)
-                AMediaFormat_setInt32(sfdec->mFormat, "operating-rate", operating_rate);
+    // At configure time playback is 1x. The source rate stays fixed when
+    // playback speed changes. Only the decoder throughput hint follows it.
+    if (sfdec->source_fps > 0) {
+        if (adaptive_size && (flags & SFDEC_FLAG_ADAPTIVE_ON)) {
+            // Media3 uses floats for both keys, including fractional rates.
+            AMediaFormat_setFloat(sfdec->mFormat, "frame-rate", sfdec->source_fps);
+            AMediaFormat_setFloat(sfdec->mFormat, "operating-rate", sfdec->source_fps);
+            LOG("%s: frame-rate and operating-rate=%.6f (float)", mime_type, sfdec->source_fps);
+        } else {
+            const int fps = 1 + (video_frame_rate_num - 1) / video_frame_rate_den;
+            AMediaFormat_setInt32(sfdec->mFormat, "operating-rate", fps);
+            // Preserve the integer configuration tested on BeyondTV4 (#2101).
+            if (adaptive_size && codec == SFDEC_VIDEO_MPEG4) {
+                AMediaFormat_setInt32(sfdec->mFormat, "frame-rate", fps);
+                LOG("BeyondTV4 MPEG-4 frame-rate=%d (integer, source %d/%d)", fps, video_frame_rate_num, video_frame_rate_den);
+            }
         }
     }
 
@@ -325,8 +336,8 @@ create_decoder:
     }
     ANativeWindow *output_window = sfdec->mNativeWindow;
     if ((flags & SFDEC_FLAG_DOVI_RESHAPE) && sfdec->mNativeWindow) {
-        int64_t frame_ns = sfdec->video_frame_rate_num > 0 && sfdec->video_frame_rate_den > 0 ?
-            1000000000LL * sfdec->video_frame_rate_den / sfdec->video_frame_rate_num : 0;
+        int64_t frame_ns = sfdec->source_fps > 0 ?
+            1000000000LL * video_frame_rate_den / video_frame_rate_num : 0;
         sfdec->dovi = sfdec_dovi_gl_create(sfdec->mNativeWindow, sfdec->width, sfdec->height,
                                            (flags & SFDEC_FLAG_DOVI_SDR) != 0, frame_ns);
         if (sfdec->dovi)
@@ -336,10 +347,10 @@ create_decoder:
     err = AMediaCodec_configure(sfdec->mCodec, sfdec->mFormat, output_window, NULL, 0);
     if (err == AMEDIA_OK)
         err = AMediaCodec_start(sfdec->mCodec);
-    if (err != AMEDIA_OK && tcl_avc) {
+    if (err != AMEDIA_OK && adaptive_size) {
         // Retry once with a fresh decoder and the original format keys.
-        LOG("BeyondTV4 AVC: retrying without adaptive size (%d)", err);
-        tcl_avc = false;
+        LOG("%s: retrying without adaptive playback hints (%d)", mime_type, err);
+        adaptive_size = false;
         AMediaCodec_delete(sfdec->mCodec);
         sfdec->mCodec = NULL;
         AMediaFormat_delete(sfdec->mFormat);
@@ -364,6 +375,13 @@ create_decoder:
     }
     CHECK_STATUS(err);
     sfdec->started = true;
+    // Resolve the API 26 entry point lazily so the library still loads on
+    // Android 6 and 7. Respect Disabled and a retry with the baseline format.
+    if (api_level >= 26 && sfdec->source_fps > 0 && !(flags & SFDEC_FLAG_ADAPTIVE_OFF) &&
+        adaptive_size == adaptive_requested) {
+        sfdec->set_parameters = reinterpret_cast<decltype(sfdec->set_parameters)>(
+            dlsym(RTLD_DEFAULT, "AMediaCodec_setParameters"));
+    }
     sfdec->flush = 1;
     sfdec->is_paused = false;
     sfdec->pause_start_monotonic = 0;
@@ -423,8 +441,35 @@ static int sfdec_stop(sfdec_priv_t *sfdec)
     return 0;
 }
 
+static void sfdec_update_operating_rate(sfdec_priv_t *sfdec)
+{
+    if (!sfdec->set_parameters || !sfdec->started)
+        return;
+    float speed;
+    __atomic_load(&sfdec->playback_speed, &speed, __ATOMIC_RELAXED);
+    if (speed == sfdec->codec_speed)
+        return;
+
+    AMediaFormat *params = AMediaFormat_new();
+    if (!params)
+        return;
+    const float rate = (float)sfdec->source_fps * speed;
+    AMediaFormat_setFloat(params, "operating-rate", rate);
+    media_status_t err = sfdec->set_parameters(sfdec->mCodec, params);
+    AMediaFormat_delete(params);
+    if (err == AMEDIA_OK) {
+        sfdec->codec_speed = speed;
+        DBG LOG("operating-rate=%.6f at %.3fx", rate, speed);
+    } else {
+        // A throughput hint must never interrupt playback or force a flush.
+        LOG("operating-rate %.6f rejected (%d), disabling updates for this decoder", rate, err);
+        sfdec->set_parameters = NULL;
+    }
+}
+
 static ssize_t sfdec_send_input(sfdec_priv_t *sfdec, void *data, size_t size, int64_t time_us, int is_sync_frame, int wait)
 {
+    sfdec_update_operating_rate(sfdec);
     return sfdec_send_input2(sfdec, data, size, time_us, is_sync_frame, wait, 0);
 }
 
@@ -621,12 +666,11 @@ static int sfdec_buf_render(sfdec_priv_t *sfdec, sfbuf_t *sfbuf, int render, int
         } else {
             int64_t timestamp_ns = sfbuf->timestamp_us * 1000LL;
             DBG LOG("Received og timestamp %lld us", (long long)sfbuf->timestamp_us);
-            if (sfdec->video_frame_rate_den) {
-                int64_t rendering_frame_rate_num = (int64_t)sfdec->video_frame_rate_num * sfdec->playback_speed_num;
-                int64_t rendering_frame_rate_den = (int64_t)sfdec->video_frame_rate_den * sfdec->playback_speed_den;
-                DBG LOG("Got rendering frame rate %lld / %lld", (long long)rendering_frame_rate_num, (long long)rendering_frame_rate_den);
+            if (sfdec->source_fps > 0) {
+                float speed;
+                __atomic_load(&sfdec->playback_speed, &speed, __ATOMIC_RELAXED);
                 // Add half a frame, so flooring almost exact match succeeds
-                double frame_length = rendering_frame_rate_num / ( (double)(rendering_frame_rate_den));
+                double frame_length = sfdec->source_fps * speed;
                 int64_t half_frame = (int64_t)( (1.0/2.0) * 1000000000.0 / frame_length );
                 int64_t tns = timestamp_ns + half_frame;
 
@@ -750,9 +794,12 @@ static int sfdec_reset_ts(sfdec_priv_t *sfdec)
 }
 
 static int sfdec_set_playback_speed(sfdec_priv_t *sfdec, int den, int num) {
-    DBG LOG("Setting playbackspeed to %d / %d", num, den);
-    sfdec->playback_speed_den = den;
-    sfdec->playback_speed_num = num;
+    if (den <= 0 || num <= 0)
+        return -1;
+    // A speed commit may run on the audio thread. Let the next video input
+    // apply the latest speed while the writer is protected against flush/close.
+    float speed = (float)num / den;
+    __atomic_store(&sfdec->playback_speed, &speed, __ATOMIC_RELAXED);
     return 0;
 }
 

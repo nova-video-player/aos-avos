@@ -63,6 +63,9 @@ typedef enum sfdec_flags {
 	SFDEC_FLAG_DOVI_RESHAPE = 0x02,
 	/* With SFDEC_FLAG_DOVI_RESHAPE: the display has no HDR, tone map to SDR. */
 	SFDEC_FLAG_DOVI_SDR = 0x04,
+	/* Neither flag set: use the device-specific adaptive playback policy. */
+	SFDEC_FLAG_ADAPTIVE_ON = 0x08,
+	SFDEC_FLAG_ADAPTIVE_OFF = 0x10,
 } sfdec_flags_t;
 
 enum {

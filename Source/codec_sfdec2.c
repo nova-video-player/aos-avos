@@ -3428,6 +3428,12 @@ static int videodec_open(STREAM_DEC_VIDEO *dec, VIDEO_PROPERTIES *video, void *c
 	if (sfdec_force_hw == 0)
 		flags |= SFDEC_FLAG_SWDEC;
 
+	int adaptive_mode = acodecs_get_adaptive_playback_mode();
+	if (adaptive_mode > 0)
+		flags |= SFDEC_FLAG_ADAPTIVE_ON;
+	else if (adaptive_mode < 0)
+		flags |= SFDEC_FLAG_ADAPTIVE_OFF;
+
     const char *decoder_name = NULL;
     const char *selection_mime = NULL;
     int selection_profile = 0, candidate_index = 0;

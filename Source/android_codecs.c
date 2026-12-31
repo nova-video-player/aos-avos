@@ -48,6 +48,7 @@ static jmethodID jGetCodecForProfileMethod;
 static jmethodID jGetDoViModeMethod;
 static jmethodID jGetVideoCodecMethod;
 static jmethodID jGetDisplayHdrMethod;
+static jmethodID jGetAdaptivePlaybackMethod;
 static jmethodID jIsProfileAdvertisedMethod;
 
 void acodecs_init(void) {
@@ -108,6 +109,9 @@ void acodecs_init(void) {
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     jGetDisplayHdrMethod = (*env)->GetStaticMethodID(env, jCodecDiscoveryClass,
         "getPlaybackHdrCapabilities", "()I");
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    jGetAdaptivePlaybackMethod = (*env)->GetStaticMethodID(env, jCodecDiscoveryClass,
+        "getAdaptivePlaybackMode", "()I");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     jIsProfileAdvertisedMethod = (*env)->GetStaticMethodID(env, jCodecDiscoveryClass,
         "isProfileAdvertised", "(Ljava/lang/String;I)Z");
@@ -254,22 +258,32 @@ int acodecs_is_profile_advertised(const char *mime, int profile)
     return advertised;
 }
 
-int acodecs_get_display_hdr_capabilities(void)
+static int get_codec_int(jmethodID method, int fallback)
 {
-    if (!jGetDisplayHdrMethod) return -1;
+    if (!method) return fallback;
     JNIEnv *env = NULL;
     int detach = 0;
     if ((*myVm)->GetEnv(myVm, (void **)&env, JNI_VERSION_1_4) != JNI_OK) {
-        if ((*myVm)->AttachCurrentThread(myVm, &env, NULL) != JNI_OK) return -1;
+        if ((*myVm)->AttachCurrentThread(myVm, &env, NULL) != JNI_OK) return fallback;
         detach = 1;
     }
-    int caps = (*env)->CallStaticIntMethod(env, jCodecDiscoveryClass, jGetDisplayHdrMethod);
+    int result = (*env)->CallStaticIntMethod(env, jCodecDiscoveryClass, method);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
-        caps = -1;
+        result = fallback;
     }
     if (detach) (*myVm)->DetachCurrentThread(myVm);
-    return caps;
+    return result;
+}
+
+int acodecs_get_display_hdr_capabilities(void)
+{
+    return get_codec_int(jGetDisplayHdrMethod, -1);
+}
+
+int acodecs_get_adaptive_playback_mode(void)
+{
+    return get_codec_int(jGetAdaptivePlaybackMethod, 0);
 }
 
 int acodecs_get_dovi_mode(void)

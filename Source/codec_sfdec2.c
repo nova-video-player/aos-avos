@@ -35,6 +35,7 @@
 #include "sfdec.h"
 #include "android_window.h"
 #include "android_codec.h"
+#include "video_pts_recovery.h"
 #include "video_startup_watchdog.h"
 #include "video_dovi.h"
 #include "video_dovi_rpu.h"
@@ -293,6 +294,7 @@ typedef struct priv {
 	int pts_input_seen;
 	int pts_input_last;
 	int pts_repair_logged;
+	VIDEO_PTS_RECOVERY output_pts;
 	int input_eos;
 	int output_eos;
 	VIDEO_STARTUP_WATCHDOG startup_watchdog;
@@ -3243,6 +3245,7 @@ DBGCV3 CLOG("sfdec_read <- size %dx%d (%d)", read_out.size.width, read_out.size.
 		    p->pts_input_seen > p->pts_reorder_depth &&
 		    p->pts_input_monotonic && fifo_time != -1 ) {
 			out_time = fifo_time;
+			video_pts_reset(&p->output_pts);
 			if( !p->pts_repair_logged ) {
 				CLOG("decode-order PTS repair active: depth=%d seen=%d decoder_ts=%d fifo_ts=%d",
 					p->pts_reorder_depth,
@@ -3250,8 +3253,15 @@ DBGCV3 CLOG("sfdec_read <- size %dx%d (%d)", read_out.size.width, read_out.size.
 				p->pts_repair_logged = 1;
 			}
 		} else if( p->reorder_pts ) {
-			// get reordered TS
-			out_time = time;
+			// Keep the raw codec timestamp for XDM metadata lookup below.
+			out_time = video_pts_output(&p->output_pts, time);
+			if (out_time != time) {
+				if (!p->pts_repair_logged) {
+					CLOG("MediaCodec output PTS recovery active: raw=%d display=%d", time, out_time);
+					p->pts_repair_logged = 1;
+				}
+				DBGCV3 CLOG("output PTS: raw=%d display=%d", time, out_time);
+			}
 		} else {
 			// no reordering, just use the ts_ queue
 			out_time = p->repair_decode_order_pts ? fifo_time : XDM_ts_get( &p->XDM_ctx );
@@ -3506,7 +3516,7 @@ retry_decoder_candidate:
 	// Some malformed HEVC streams declare B-frame reordering but carry decode-order
 	// PTS (missing composition offsets). Preserve submitted timestamps in a FIFO so
 	// they can replace non-monotonic MediaCodec output timestamps for that case.
-	// Correctly muxed B-frame input becomes non-monotonic and keeps decoder PTS.
+	// With reordered input, use the same output checks as other codecs.
 	p->pts_reorder_depth = video->reorder_depth;
 	p->repair_decode_order_pts = effective_format == VIDEO_FORMAT_HEVC &&
 		p->pts_reorder_depth > 0;
@@ -3514,6 +3524,7 @@ retry_decoder_candidate:
 	p->pts_input_seen = 0;
 	p->pts_input_last = INT_MIN;
 	p->pts_repair_logged = 0;
+	video_pts_reset(&p->output_pts);
 	p->input_eos = p->output_eos = 0;
 	video_startup_watchdog_reset(&p->startup_watchdog, video->dv_bitstream_profile != 0);
 	p->presentation_end_ns = 0;
@@ -3802,6 +3813,8 @@ DBGCV CLOG("%c %8d: %d/%d", frame_type(d->type), d->time, ret, d->size);
 		if( !p->reorder_pts || p->repair_decode_order_pts ) {
 			XDM_ts_put( &p->XDM_ctx, media_time );
 		}
+		if (p->reorder_pts)
+			video_pts_submit(&p->output_pts, media_time);
 	}
 	videodec_check_startup_l(p, ret == d->size && ret > 0, ret == 0, 0);
 	rm_state_l(p, THREAD_STATE_WRITING);
@@ -3935,6 +3948,7 @@ DBGCV	CLOG();
 	p->pts_input_seen = 0;
 	p->pts_input_last = INT_MIN;
 	p->pts_repair_logged = 0;
+	video_pts_reset(&p->output_pts);
 	__atomic_add_fetch(&p->dovi_flush_gen, 1, __ATOMIC_RELEASE);
 	int codec_flushed = sfdec_flush(p->sfdec) == 0;
 	if (!codec_flushed) p->locked.error = 1;

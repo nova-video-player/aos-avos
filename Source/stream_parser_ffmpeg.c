@@ -39,6 +39,7 @@
 #include "adaptive_fetch.h"
 #include "adaptive_stream.h"
 #include "stream_manifest.h"
+#include "http_credentials.h"
 
 #if defined(__APPLE__) && !defined(pread64)
 #define pread64 pread
@@ -131,7 +132,7 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 {
 	const char *user_agent = "Mozilla/5.0 (Linux; Android) Nova/1.0";
 	const char *referer = NULL;
-	char *headers = NULL;
+	char *headers = NULL, *credentials = NULL;
 	size_t headers_size = 1;
 	int i;
 
@@ -149,18 +150,30 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 				headers_size += strlen( key ) + 2 + strlen( value ) + 2;
 		}
 		if( headers_size > 1 ) {
-			size_t offset = 0;
+			size_t offset = 0, cred_offset = 0;
 			headers = (char *)amalloc( headers_size );
-			if( headers ) {
+			credentials = (char *)amalloc( headers_size );
+			if( headers && credentials ) {
 				for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 					const char *key = src->extra_list[i];
 					const char *value = src->extra_list[i + 1];
 					if( !http_header_is_safe( key, value ) || is_player_option( key ) ||
 							!strcasecmp( key, "User-Agent" ) || !strcasecmp( key, "Referer" ) )
 						continue;
-					offset += snprintf( headers + offset, headers_size - offset,
-							"%s: %s\r\n", key, value );
+					// Authorization and cookies are kept apart, they go only to the origin of the stream
+					if( http_is_credential_header( key ) )
+						cred_offset += snprintf( credentials + cred_offset, headers_size - cred_offset,
+								"%s: %s\r\n", key, value );
+					else
+						offset += snprintf( headers + offset, headers_size - offset,
+								"%s: %s\r\n", key, value );
 				}
+				headers[offset] = 0;
+				credentials[cred_offset] = 0;
+			} else {
+				afree( headers );
+				afree( credentials );
+				headers = credentials = NULL;
 			}
 		}
 	}
@@ -169,10 +182,40 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 	av_dict_set( options, "user_agent", user_agent, 0 );
 	if( referer )
 		av_dict_set( options, "referer", referer, 0 );
-	if( headers ) {
+	if( headers && headers[0] )
 		av_dict_set( options, "headers", headers, 0 );
-		afree( headers );
+	if( credentials && credentials[0] && src )
+		http_credentials_keep( options, src->url, credentials );
+	afree( headers );
+	afree( credentials );
+}
+
+// Opens a url of the stream with FFmpeg's own protocols. The credentials of the stream are added when the url
+// is on their origin and does not redirect (checked by opening it once). Playlists and manifests that FFmpeg's
+// demuxers read on their own take none, those would repeat the headers for the files they name.
+static void ffmpeg_prepare_http( AVDictionary **options, AVIOInterruptCB *cb, const char *url )
+{
+	AVDictionary *plain = NULL, *with = NULL, *probe = NULL;
+	AVIOContext *pb = NULL;
+	int use = 0;
+
+	if( !*options || !av_dict_get( *options, HTTP_CRED_LINES, NULL, 0 ) ) {
+		// nothing to hold back, only the private keys must not reach FFmpeg
+		av_dict_set( options, HTTP_CRED_ORIGIN, NULL, 0 );
+		return;
 	}
+	if( http_request_options( *options, url, &plain, &with ) && !stream_manifest_kind( url ) &&
+			!strcasestr( url, ".m3u8" ) ) {
+		av_dict_copy( &probe, with, 0 );
+		if( avio_open2( &pb, url, AVIO_FLAG_READ, cb, &probe ) >= 0 ) {
+			avio_closep( &pb );
+			use = 1;
+		}
+		av_dict_free( &probe );
+	}
+	av_dict_free( use ? &plain : &with );
+	av_dict_free( options );
+	*options = use ? with : plain;
 }
 
 typedef struct PacketNode {
@@ -292,7 +335,10 @@ static void ffmpeg_close_fd_input(FF_PRIV *priv)
 
 static int ffmpeg_open_input(FF_PRIV *priv, const char *url, AVDictionary **options)
 {
-	if (strncmp(url, "fd://", 5)) return avformat_open_input(&priv->fmt, url, NULL, options);
+	if (strncmp(url, "fd://", 5)) {
+		ffmpeg_prepare_http(options, &priv->fmt->interrupt_callback, url);
+		return avformat_open_input(&priv->fmt, url, NULL, options);
+	}
 	int fd;
 	int64_t offset, length;
 	if (stream_fd_parse_url(url, &fd, &offset, &length)) return AVERROR(EINVAL);

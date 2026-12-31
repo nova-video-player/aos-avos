@@ -21,6 +21,7 @@
 #include "athread.h"
 #include "adaptive_fetch.h"
 #include "hls_params.h"
+#include "http_credentials.h"
 #include "hls_playlist.h"
 
 #include <libavcodec/avcodec.h>
@@ -213,20 +214,35 @@ static int interrupt_download( void *opaque )
 }
 
 // Opens one file. The range is applied with the options of the http protocol.
+// Authorization and cookies go only to the origin of the stream, and then without redirects. When that
+// fails the file is asked for once more without them, a redirect to a CDN is no reason to send them there.
 static int open_url( const AVDictionary *http, AVIOInterruptCB *cb, const char *url, int64_t offset, int64_t length,
 		AVIOContext **pb )
 {
-	AVDictionary *options = NULL;
-	int ret;
+	AVDictionary *plain = NULL, *with = NULL;
+	int ret = AVERROR(EINVAL), credentials;
 
-	av_dict_copy( &options, http, 0 );
-	if( offset >= 0 ) {
-		av_dict_set_int( &options, "offset", offset, 0 );
-		if( length > 0 )
-			av_dict_set_int( &options, "end_offset", offset + length, 0 );
+	credentials = http_request_options( http, url, &plain, &with );
+	if( credentials ) {
+		if( offset >= 0 ) {
+			av_dict_set_int( &with, "offset", offset, 0 );
+			if( length > 0 )
+				av_dict_set_int( &with, "end_offset", offset + length, 0 );
+		}
+		ret = avio_open2( pb, url, AVIO_FLAG_READ, cb, &with );
 	}
-	ret = avio_open2( pb, url, AVIO_FLAG_READ, cb, &options );
-	av_dict_free( &options );
+	av_dict_free( &with );
+	if( credentials && ( ret >= 0 || ( cb && cb->callback && cb->callback( cb->opaque ) ) ) ) {
+		av_dict_free( &plain );
+		return ret;
+	}
+	if( offset >= 0 ) {
+		av_dict_set_int( &plain, "offset", offset, 0 );
+		if( length > 0 )
+			av_dict_set_int( &plain, "end_offset", offset + length, 0 );
+	}
+	ret = avio_open2( pb, url, AVIO_FLAG_READ, cb, &plain );
+	av_dict_free( &plain );
 	return ret;
 }
 

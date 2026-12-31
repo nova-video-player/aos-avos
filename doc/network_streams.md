@@ -103,6 +103,18 @@ HTTP headers):
 | `extra_hls_bandwidth`, `extra_hls_height` | Play one quality only: the `BANDWIDTH` (and height) reported above. |
 | `extra_audio_track` | The audio language to play, from 1, as `AUDIO_ALTERNATIVE` field 2 says. Chosen when opening. Languages that are encoded like it are switched to while playing, as audio tracks. |
 
+### Credentials
+
+`Authorization`, `Proxy-Authorization` and `Cookie` headers (and `Cookie2`) belong to the server of the stream.
+A manifest names segments, keys and subtitles on any host and servers redirect, so these headers are kept apart
+from the other options (`Include/http_credentials.h`) and added only to a request whose origin (scheme, host
+and port) is the one of the stream URL. Such a request does not follow redirects; if it fails, the file is asked
+for once more without them, so a redirect to a CDN works and the CDN never sees them. This covers the
+fetcher (manifests, segments, init files, keys, subtitles) and FFmpeg's own opens (one request first to see
+that the URL does not redirect). A playlist or manifest that FFmpeg's demuxer has to read itself (the fallback
+when the fetcher cannot open a stream) gets none. `User-Agent`, `Referer` and the other headers go everywhere.
+A server that redirects to another path of itself and wants the credentials there is not supported.
+
 ## Subtitles of a manifest
 
 The subtitle tracks of a manifest (HLS `EXT-X-MEDIA` of type `SUBTITLES` in WebVTT, as a file or as
@@ -152,4 +164,5 @@ scale of the fragments (`smooth.c` `smooth_text_sources()`).
 - `test_stream_manifests.py`: DASH and Smooth manifests (timelines, templates, languages, live, low
   latency) against a local HTTP server.
 - `test_adaptive_video_params.py`: what the key frames of two qualities carry (needs an `ffmpeg` with libx264).
+- `test_http_credentials.py`: two local servers, the credentials reach the origin only, not a CDN or a redirect target.
 - `test_manifest_subtitles.py`: the subtitle readers and the converter to ASS.

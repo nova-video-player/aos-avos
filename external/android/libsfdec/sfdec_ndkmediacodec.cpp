@@ -291,19 +291,15 @@ create_decoder:
     // At configure time playback is 1x. The source rate stays fixed when
     // playback speed changes. Only the decoder throughput hint follows it.
     if (sfdec->source_fps > 0) {
-        if (adaptive_size && (flags & SFDEC_FLAG_ADAPTIVE_ON)) {
-            // Media3 uses floats for both keys, including fractional rates.
+        // BeyondTV4 MPEG-4 accepts the same float hints as Enabled (#2101).
+        // Automatic AVC still needs only the size hints.
+        if (adaptive_size && ((flags & SFDEC_FLAG_ADAPTIVE_ON) || codec == SFDEC_VIDEO_MPEG4)) {
             AMediaFormat_setFloat(sfdec->mFormat, "frame-rate", sfdec->source_fps);
             AMediaFormat_setFloat(sfdec->mFormat, "operating-rate", sfdec->source_fps);
             LOG("%s: frame-rate and operating-rate=%.6f (float)", mime_type, sfdec->source_fps);
         } else {
             const int fps = 1 + (video_frame_rate_num - 1) / video_frame_rate_den;
             AMediaFormat_setInt32(sfdec->mFormat, "operating-rate", fps);
-            // Preserve the integer configuration tested on BeyondTV4 (#2101).
-            if (adaptive_size && codec == SFDEC_VIDEO_MPEG4) {
-                AMediaFormat_setInt32(sfdec->mFormat, "frame-rate", fps);
-                LOG("BeyondTV4 MPEG-4 frame-rate=%d (integer, source %d/%d)", fps, video_frame_rate_num, video_frame_rate_den);
-            }
         }
     }
 

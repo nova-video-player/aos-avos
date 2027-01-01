@@ -185,12 +185,14 @@ int main() {
     Request tcl;
     assert(open_decoder(tcl) && created == 1);
     assert(last["max-width"] == 1280 && last["max-height"] == 720);
-    assert(!last.count("frame-rate"));
+    assert(!last.count("frame-rate") && last_floats.empty());
+    assert(last.at("operating-rate") == 24);
 
     Request xvid = tcl;
     xvid.codec = SFDEC_VIDEO_MPEG4;
-    const int rates[][3] = {{24000,1001,24}, {24,1,24}, {25,1,25}, {30000,1001,30},
-                            {30,1,30}, {50,1,50}, {60000,1001,60}, {60,1,60}};
+    // Both modes played these rates smoothly on BeyondTV4 (#2101).
+    const int rates[][2] = {{24000,1001}, {24,1}, {25,1}, {30000,1001},
+                            {30,1}, {50,1}, {60000,1001}, {60,1}};
     for (const auto &rate : rates) {
         Request clip = xvid;
         clip.fps_num = rate[0];
@@ -198,14 +200,10 @@ int main() {
         for (int flags : {0, (int)SFDEC_FLAG_ADAPTIVE_ON}) {
             clip.flags = flags;
             assert(open_decoder(clip) && created == 1 && hinted(last));
-            if (flags) {
-                float fps = (float)rate[0] / rate[1];
-                assert(!last.count("frame-rate") && !last.count("operating-rate"));
-                assert(last_floats.at("frame-rate") == fps && last_floats.at("operating-rate") == fps);
-            } else {
-                assert(last_floats.empty());
-                assert(last.at("frame-rate") == rate[2] && last.at("operating-rate") == rate[2]);
-            }
+            const float fps = (float)rate[0] / rate[1];
+            assert(!last.count("frame-rate") && !last.count("operating-rate"));
+            assert(last_floats.at("frame-rate") == fps && last_floats.at("operating-rate") == fps);
+            check_live(clip, true);
         }
     }
     for (int invalid : {0, -1}) {
@@ -258,6 +256,8 @@ int main() {
         for (const char *name : {(const char *)nullptr, "OMX.realtek.video.decoder"}) {
             for (int start = 0; start < 2; start++) {
                 r = mode;
+                r.fps_num = 24000;
+                r.fps_den = 1001;
                 r.name = name;
                 (start ? r.start_failures : r.configure_failures) = 1;
                 assert(open_decoder(r) && created == 2 && configures == 2);
@@ -265,12 +265,12 @@ int main() {
                 first.erase("max-width");
                 first.erase("max-height");
                 assert(last_floats.empty() && !lookups);
-                if (mode.flags) {
-                    assert(first_floats.size() == 2 && !first.count("operating-rate"));
-                    assert(last.at("operating-rate") == 24);
+                assert(last.at("operating-rate") == 24);
+                if (mode.codec == SFDEC_VIDEO_MPEG4) {
+                    assert(first_floats.at("frame-rate") == 24000.0f / 1001);
+                    assert(first_floats.at("operating-rate") == 24000.0f / 1001);
                     last.erase("operating-rate");
-                } else if (mode.codec == SFDEC_VIDEO_MPEG4)
-                    assert(first.erase("frame-rate") == 1);
+                }
                 assert(first == last);
                 (start ? r.start_failures : r.configure_failures) = 2;
                 assert(!open_decoder(r) && created == 2);
@@ -280,7 +280,6 @@ int main() {
     enabled.fps_num = 24000;
     enabled.fps_den = 1001;
     check_live(enabled, true);
-    check_live(xvid, true);
     r = enabled; r.flags = 0; r.codec = SFDEC_VIDEO_HEVC;
     check_live(r, true);
     r.flags = SFDEC_FLAG_ADAPTIVE_OFF;

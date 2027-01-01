@@ -182,11 +182,11 @@ LIFECYCLE = ENGINE + ('Source/sub_engine_registry.c',)   # real engine + real re
 # stream_subtitle.c are the code under test; the rest is the real code they call, borrowed (-w).
 STREAM_EXT_SRC = 'Source/stream_sub_ext.c'
 STREAM_EXT = LIFECYCLE + (STREAM_EXT_SRC, 'Source/stream_subtitle.c', 'Source/subtitle_formats.c',
-                          'Source/subtitle_srt.c', 'Source/subtitle_vtt.c', 'Source/athread.c', 'Source/util.c',
+                          'Source/subtitle_srt.c', 'Source/subtitle_vtt.c', 'Source/sub_text.c', 'Source/athread.c', 'Source/util.c',
                           'Source/browse.c', 'Source/file.c', 'Source/i18n.c', 'Source/iso639.c',
                           'Source/subtitle_idx.c', 'Source/subtitle_pgs.c', 'Source/stream_alloc.c',
                           'Source/atime.c', HOST + 'stream_host.c')
-QUIET |= {'Source/subtitle_formats.c', 'Source/subtitle_srt.c', 'Source/subtitle_vtt.c', 'Source/athread.c',
+QUIET |= {'Source/subtitle_formats.c', 'Source/subtitle_srt.c', 'Source/subtitle_vtt.c', 'Source/sub_text.c', 'Source/athread.c',
           'Source/util.c', 'Source/browse.c', 'Source/file.c', 'Source/i18n.c', 'Source/iso639.c',
           'Source/subtitle_idx.c', 'Source/subtitle_pgs.c', 'Source/stream_alloc.c', 'Source/atime.c'}
 STREAM_FLAGS = ('-Wno-pointer-sign', '-Wno-unused-parameter', '-Wno-sign-compare',

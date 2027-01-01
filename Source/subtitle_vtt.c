@@ -19,6 +19,7 @@
 #include "subtitle_format.h"
 #include "i18n.h"
 #include "util.h"
+#include "sub_text.h"
 #include "astdlib.h"
 
 #include <string.h>
@@ -121,89 +122,39 @@ static void vtt_chop( char *line )
     }
 }
 
-// Translates VTT-only tags in place before the shared tag layer (srt_text_to_ass) sees them: <v Name>text</v> -> "Name: text", <c.class>/<lang...> unwrapped to plain text; <b>/<i>/<u>/<font> are left alone since those are shared tags handled downstream.
-static void vtt_translate_format_tags( char *line )
+// The settings of a timing line ("00:01.000 --> 00:02.000 line:10% align:start"): what follows the second time.
+static void vtt_settings( const char *line, char *out, size_t size )
 {
-    char out[ LINE_LEN * 2 ];
-    int  o = 0;
-    char *p = line;
+    const char *p = strstr( line, "-->" );
 
-    while( *p && o < (int)sizeof(out) - 1 ) {
-        if( *p != '<' ) {
-            out[o++] = *p++;
-            continue;
-        }
+    out[0] = '\0';
+    if( !p ) return;
+    p += 3;
+    p += strspn( p, " \t" );
+    p += strcspn( p, " \t" );
+    p += strspn( p, " \t" );
+    strncpy( out, p, size - 1 );
+    out[size - 1] = '\0';
+}
 
-        char *tag_end = strchr( p, '>' );
-        if( !tag_end ) {
-            // Unterminated tag — copy the rest verbatim rather than losing it.
-            while( *p && o < (int)sizeof(out) - 1 ) out[o++] = *p++;
-            break;
-        }
-        int tag_len = (int)(tag_end - p) + 1;
+// A cue is done. sub_vtt_cue_to_ass() (sub_text.c) is the one translation of the dialect of WebVTT: its tags, entities and the
+// settings of the timing line become real ASS override blocks ("{\b1}", "{\c&H..&}", "{\an8}") for the shared tag layer
+// downstream, which passes them through. Lines are joined with "\N" as before.
+static void vtt_fire( sub_cue_cb cb, void *ctx, const char *raw, const char *settings, int start, int end )
+{
+    char *ass = sub_vtt_cue_to_ass( raw, settings );
+    const char *src = ass ? ass : raw;
+    char *out = amalloc( strlen( src ) * 2 + 1 ), *o = out;
 
-        // Is this one of the shared tags (owned by the common layer
-        // downstream, srt_text_to_ass())? Check the actual boundary char,
-        // not just a prefix -- "<b2" or "<big" must NOT match "<b".
-        int is_shared =
-            (tag_len >= 3 && (p[1]=='b'||p[1]=='B') && p[2]=='>') ||
-            (tag_len >= 4 && p[1]=='/' && (p[2]=='b'||p[2]=='B') && p[3]=='>') ||
-            (tag_len >= 3 && (p[1]=='i'||p[1]=='I') && p[2]=='>') ||
-            (tag_len >= 4 && p[1]=='/' && (p[2]=='i'||p[2]=='I') && p[3]=='>') ||
-            (tag_len >= 3 && (p[1]=='u'||p[1]=='U') && p[2]=='>') ||
-            (tag_len >= 4 && p[1]=='/' && (p[2]=='u'||p[2]=='U') && p[3]=='>') ||
-            (tag_len >= 7 && !strncmpNC(p+1, "font", 4) && (p[5]=='>' || p[5]==' ')) ||
-            (tag_len >= 7 && p[1]=='/' && !strncmpNC(p+2, "font", 4) && p[6]=='>');
-
-        if( is_shared ) {
-            // Shared tag — not ours to translate. Copy the whole tag through
-            // verbatim so the common layer (srt_text_to_ass) sees it intact.
-            int n = tag_len;
-            if( o + n > (int)sizeof(out) - 1 ) n = (int)sizeof(out) - 1 - o;
-            memcpy( out + o, p, n );
-            o += n;
-            p = tag_end + 1;
-            continue;
-        }
-
-        if( (p[1] == 'v' || p[1] == 'V') && (p[2] == ' ' || p[2] == '.' || p[2] == '>') ) {
-            // <v[.class] Speaker Name> — extract the speaker name (skip any
-            // leading .class token(s) and the space separating them from
-            // the name) and fold it into the visible text as
-            // "Speaker Name: ". The matching </v> just gets unwrapped below.
-            char *name_start = p + 2;
-            while( *name_start == '.' ) {
-                while( *name_start && *name_start != ' ' && *name_start != '>' ) name_start++;
-            }
-            while( *name_start == ' ' ) name_start++;
-            int name_len = (int)(tag_end - name_start);
-            if( name_len > 0 && o + name_len + 2 < (int)sizeof(out) - 1 ) {
-                memcpy( out + o, name_start, name_len );
-                o += name_len;
-                out[o++] = ':';
-                out[o++] = ' ';
-            }
-            p = tag_end + 1;
-            continue;
-        }
-        if( tag_len >= 4 && !strncmpNC(p, "</v", 3) && p[3] == '>' ) {
-            // Closing </v> carries no text of its own — just unwrap it.
-            p = tag_end + 1;
-            continue;
-        }
-
-        // <c...>, </c>, <lang...>, or any other VTT-only/unknown tag: no
-        // shared ASS equivalent and no text worth extracting beyond what's
-        // already inside — unwrap (drop the tag, keep the enclosed text
-        // which will follow as plain characters on the next loop iterations).
-        p = tag_end + 1;
+    if( !out ) { free( ass ); return; }
+    for( ; *src; src++ ) {
+        if( *src == '\n' ) { *o++ = '\\'; *o++ = 'N'; }
+        else *o++ = *src;
     }
-    out[o] = '\0';
-
-    // line's caller buffer is LINE_LEN+1 sized (see feed_VTT's _line[]);
-    // out can only be <= the input length since every branch either copies
-    // through 1:1 or shortens, so this always fits.
-    strcpy( line, out );
+    *o = '\0';
+    if( *out ) cb( ctx, out, start, end );
+    afree( out );
+    free( ass );
 }
 
 // Streaming single-pass VTT parser, mirroring feed_SRT() in subtitle_srt.c: fires cb() per cue, no linked list; `poll` is checked every VTT_POLL_INTERVAL lines.
@@ -236,7 +187,9 @@ static void feed_VTT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
     char _line[ LINE_LEN + 1 ];
     char *line;
     char  cue_text[ LINE_LEN * 2 + 4 ];
+    char  settings[ 128 ];
     cue_text[0] = '\0';
+    settings[0] = '\0';
     char *store = 0;
     int   cue_start = 0, cue_end = 0;
     int   vtt_state = VTT_SEARCH;
@@ -277,6 +230,7 @@ static void feed_VTT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
                         DBG serprintf("VTT feed: time error %s\n", line);
                     } else {
                         cue_text[0] = '\0';
+                        vtt_settings( line, settings, sizeof(settings) );
                         vtt_state = VTT_TEXT;
                     }
                 } else {
@@ -291,6 +245,7 @@ static void feed_VTT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
                         vtt_state = VTT_SEARCH;
                     } else {
                         cue_text[0] = '\0';
+                        vtt_settings( line, settings, sizeof(settings) );
                         vtt_state = VTT_TEXT;
                     }
                 } else {
@@ -301,7 +256,7 @@ static void feed_VTT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
             case VTT_TEXT: {
                 if( *line == '\0' ) {
                     // Blank line — cue complete, fire callback
-                    if( cue_text[0] ) cb( ctx, cue_text, cue_start, cue_end );
+                    if( cue_text[0] ) vtt_fire( cb, ctx, cue_text, settings, cue_start, cue_end );
                     cue_text[0] = '\0';
                     vtt_state = VTT_SEARCH;
                     break;
@@ -316,13 +271,12 @@ static void feed_VTT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
                     utf16_to_utf8(line, unicode, LINE_LEN);
                 }
                 #endif
-                // VTT-only tags must be translated here -- the shared tag layer downstream only knows <b>/<i>/<u>/<font> and silently drops anything else.
-                vtt_translate_format_tags( line );
+                // the cue is kept as it is written and translated as a whole when it is done (vtt_fire), a tag can span lines
                 store = subtitle_clean_formatter(line, 0); // clean_tags always 0
                 if( store ) {
                     if( cue_text[0] ) {
                         if( strlen(cue_text) + strlen(store) + 3 < sizeof(cue_text) ) {
-                            strcat(cue_text, "\\N");
+                            strcat(cue_text, "\n");
                             strcat(cue_text, store);
                         }
                     } else {
@@ -340,7 +294,7 @@ static void feed_VTT( subt_orig *spex, sub_cue_cb cb, void *ctx, sub_feed_poll_c
     }
 
     // Flush the trailing cue only at true EOF -- see feed_SRT()'s matching comment in subtitle_srt.c.
-    if( !interrupted && cue_text[0] ) cb( ctx, cue_text, cue_start, cue_end );
+    if( !interrupted && cue_text[0] ) vtt_fire( cb, ctx, cue_text, settings, cue_start, cue_end );
     if( store ) afree(store);
     afree( buf );
 }

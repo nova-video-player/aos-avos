@@ -63,6 +63,9 @@ void stream_sub_ext_set_track_generation( STREAM *s, uint64_t token );
 // Syncs with stream_subtitle.c's discovery worker before stream_sub_ext_close() tears down subtitle_priv.
 void stream_sub_ext_wait_for_discovery( STREAM *s );
 void stream_sub_ext_close( STREAM *s );
+
+// Removes the subtitle files written for the manifest of an adaptive stream, when the stream goes.
+void stream_sub_ext_manifest_cleanup( STREAM *s );
 int  stream_sub_ext_feed_engine(STREAM *s);
 // Use instead of stream_sub_ext_feed_engine() when re-feeding on subtitle_ext_needs_refeed (seek flush or an interrupted streaming feed); safe for all formats.
 int  stream_sub_ext_force_streaming_refeed(STREAM *s);

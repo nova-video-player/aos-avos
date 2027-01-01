@@ -1521,6 +1521,52 @@ serprintf("video size changed!\r\n");
 
 // *****************************************************************************
 //
+//	_video_set_framing
+//
+//	AVC and HEVC in a container (MP4, MKV) have their parameter sets in an avcC or hvcC record and the NAL units
+//	have a length in front: the record is converted to Annex B, the packets are converted as they are read
+//	(s->video->avcc, hvcc, nal_unit_size). Used when the stream is opened and when a quality of an adaptive
+//	stream brings a new record.
+//
+// *****************************************************************************
+static void _video_set_framing( STREAM *s )
+{
+#ifdef CONFIG_H264
+	const int is_avc = s->video->fourcc == VIDEO_FOURCC_H264 ||
+		(s->video->fourcc == VIDEO_FOURCC_DOLBY_VISION && s->video->codec_id == AV_CODEC_ID_H264);
+	if( is_avc && s->video->extraDataSize && s->video->extraData[0] == 1 ) {
+		if( !H264_parse_avcc( s->video, NULL, NULL, &s->video->nal_unit_size ) ) {
+DBGP serprintf("AVCC!\r\n" );
+			s->video->avcc = 1;
+			s->video->needs_header = 1;
+			if( s->video->sps.width > s->video->width ) {
+serprintf("AVCC: width from SPS %d > %d\n", s->video->sps.width, s->video->width );
+				s->video->width = s->video->sps.width;
+			}
+			if( s->video->sps.height > s->video->height ) {
+serprintf("AVCC: height from SPS %d > %d\n", s->video->sps.height, s->video->height );
+				s->video->height = s->video->sps.height;
+			}
+			H264_convert_extradata( s->video );
+		}
+	}
+#endif
+#ifdef CONFIG_HEVC
+	// Dolby Vision can carry AV1 too; only HEVC has HVCC/NAL framing.
+	if( (s->video->fourcc == VIDEO_FOURCC_HEVC ||
+	     (s->video->fourcc == VIDEO_FOURCC_DOLBY_VISION &&
+	      s->video->codec_id == AV_CODEC_ID_HEVC)) && s->video->extraDataSize ) {
+		// convert extradata from HVCC to annexB if needed
+		if( !HEVC_convert_extradata( s->video ) ) {
+DBGS serprintf("HVCC!\r\n" );
+			s->video->hvcc = 1;
+		}
+	}
+#endif
+}
+
+// *****************************************************************************
+//
 //	_video_props_changed
 //
 // *****************************************************************************
@@ -1531,9 +1577,12 @@ static int _video_props_changed( STREAM *s, STREAM_CDATA *cdata )
 	int saved_cbe_size = 0;
 	int skip_init = 0;
 	int err = 0;
-	
+	int reopen = cdata->video_reopen;
+
+	cdata->video_reopen = 0;
 serprintf("video props changed: ");
-	if ( 	changed->video->width   == s->video->width   &&
+	if ( 	!reopen &&
+		changed->video->width   == s->video->width   &&
 		changed->video->height  == s->video->height  &&
 		changed->video->scale   == s->video->scale   && 
 		changed->video->rate    == s->video->rate    &&
@@ -1546,6 +1595,23 @@ serprintf("aspect only\n");
 		skip_init = 1;
 		s->video->aspect_n = changed->video->aspect_n;
 		s->video->aspect_d = changed->video->aspect_d;
+	} else if( reopen && s->av.vs >= 0 && s->av.vs < VIDEO_TRACK_MAX ) {
+serprintf("another quality of the stream\n");
+		// the size and the avcC or hvcC of another quality: the rest is what the engine has, and works out from
+		// them what it did when it opened the stream
+		const VIDEO_PROPERTIES *n = changed->video + s->av.vs;
+		VIDEO_PROPERTIES *v = s->video;
+
+		v->width  = n->width;
+		v->height = n->height;
+		memcpy( v->extraData, n->extraData, n->extraDataSize );
+		v->extraDataSize  = n->extraDataSize;
+		v->extraData2     = n->extraData2;
+		v->extraDataSize2 = n->extraDataSize2;
+		v->avcc = v->hvcc = 0;
+		v->needs_header = v->extra_sent = 0;
+		memset( &v->sps, 0, sizeof( v->sps ) );
+		_video_set_framing( s );
 	} else {
 serprintf("full\n");
 		//copy the video props
@@ -2279,25 +2345,10 @@ serprintf("thumb crypted!r\n");
 		// this is ugly, I know...
 		WMV_get_video_props( s->video );
 		// more ugly, I know...
+		_video_set_framing( s );
 #ifdef CONFIG_H264
         const int is_avc = s->video->fourcc == VIDEO_FOURCC_H264 ||
             (s->video->fourcc == VIDEO_FOURCC_DOLBY_VISION && s->video->codec_id == AV_CODEC_ID_H264);
-		if( is_avc && s->video->extraDataSize && s->video->extraData[0] == 1 ) {
-			if( !H264_parse_avcc( s->video, NULL, NULL, &s->video->nal_unit_size ) ) {
-DBGP serprintf("AVCC!\r\n" );
-				s->video->avcc = 1;
-				s->video->needs_header = 1;
-				if( s->video->sps.width > s->video->width ) {
-serprintf("AVCC: width from SPS %d > %d\n", s->video->sps.width, s->video->width );
-					s->video->width = s->video->sps.width;
-				}
-				if( s->video->sps.height > s->video->height ) {
-serprintf("AVCC: height from SPS %d > %d\n", s->video->sps.height, s->video->height );
-					s->video->height = s->video->sps.height;
-				}
-			H264_convert_extradata( s->video );
-			}
-		}
 		// and now with even moar ugly:
 		if( is_avc && !s->video->extraDataSize && !s->video->sps.valid ) {
 DBGS serprintf("H264 with NO SPS in extradata!\n");
@@ -2319,18 +2370,6 @@ DBGS serprintf("H264 with NO SPS in extradata!\n");
 			}
 		}
 #endif				 
-#ifdef CONFIG_HEVC
-		// Dolby Vision can carry AV1 too; only HEVC has HVCC/NAL framing.
-		if( (s->video->fourcc == VIDEO_FOURCC_HEVC ||
-		     (s->video->fourcc == VIDEO_FOURCC_DOLBY_VISION &&
-		      s->video->codec_id == AV_CODEC_ID_HEVC)) && s->video->extraDataSize ) {
-			// convert extradata from HVCC to annexB if needed
-			if( !HEVC_convert_extradata( s->video ) ) {
-DBGS serprintf("HVCC!\r\n" );
-				s->video->hvcc = 1;
-			}
-		}
-#endif
 #ifdef CONFIG_MPG4
 		// let's pile on the ugly:
 		if( s->video->format == VIDEO_FORMAT_MPG4 && !s->video->extraDataSize ) {

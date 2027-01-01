@@ -34,6 +34,12 @@
 #include "util.h"
 #include "dts.h"
 #include "stream_fd.h"
+#include <ctype.h>
+#include <limits.h>
+#include "adaptive_fetch.h"
+#include "adaptive_stream.h"
+#include "stream_manifest.h"
+#include "http_credentials.h"
 
 #if defined(__APPLE__) && !defined(pread64)
 #define pread64 pread
@@ -104,11 +110,29 @@ static int http_header_is_safe( const char *key, const char *value )
 	return !strchr( value, '\r' ) && !strchr( value, '\n' );
 }
 
+// entries of extra_list starting with this are options for the player, not HTTP headers
+static int is_player_option( const char *key )
+{
+	return !strncasecmp( key, "extra_", 6 );
+}
+
+static int64_t player_option( const STREAM_URL *src, const char *name, int64_t fallback )
+{
+	int i;
+	if( src && src->extra_list ) {
+		for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
+			if( !strcasecmp( src->extra_list[i], name ) )
+				return strtoll( src->extra_list[i + 1], NULL, 10 );
+		}
+	}
+	return fallback;
+}
+
 static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *src )
 {
 	const char *user_agent = "Mozilla/5.0 (Linux; Android) Nova/1.0";
 	const char *referer = NULL;
-	char *headers = NULL;
+	char *headers = NULL, *credentials = NULL;
 	size_t headers_size = 1;
 	int i;
 
@@ -116,7 +140,7 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 		for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 			const char *key = src->extra_list[i];
 			const char *value = src->extra_list[i + 1];
-			if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) )
+			if( !http_header_is_safe( key, value ) || is_player_option( key ) )
 				continue;
 			if( !strcasecmp( key, "User-Agent" ) )
 				user_agent = value;
@@ -126,18 +150,30 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 				headers_size += strlen( key ) + 2 + strlen( value ) + 2;
 		}
 		if( headers_size > 1 ) {
-			size_t offset = 0;
+			size_t offset = 0, cred_offset = 0;
 			headers = (char *)amalloc( headers_size );
-			if( headers ) {
+			credentials = (char *)amalloc( headers_size );
+			if( headers && credentials ) {
 				for( i = 0; src->extra_list[i] && src->extra_list[i + 1]; i += 2 ) {
 					const char *key = src->extra_list[i];
 					const char *value = src->extra_list[i + 1];
-					if( !http_header_is_safe( key, value ) || !strcasecmp( key, "extra_name" ) ||
+					if( !http_header_is_safe( key, value ) || is_player_option( key ) ||
 							!strcasecmp( key, "User-Agent" ) || !strcasecmp( key, "Referer" ) )
 						continue;
-					offset += snprintf( headers + offset, headers_size - offset,
-							"%s: %s\r\n", key, value );
+					// Authorization and cookies are kept apart, they go only to the origin of the stream
+					if( http_is_credential_header( key ) )
+						cred_offset += snprintf( credentials + cred_offset, headers_size - cred_offset,
+								"%s: %s\r\n", key, value );
+					else
+						offset += snprintf( headers + offset, headers_size - offset,
+								"%s: %s\r\n", key, value );
 				}
+				headers[offset] = 0;
+				credentials[cred_offset] = 0;
+			} else {
+				afree( headers );
+				afree( credentials );
+				headers = credentials = NULL;
 			}
 		}
 	}
@@ -146,10 +182,40 @@ static void ffmpeg_set_http_options( AVDictionary **options, const STREAM_URL *s
 	av_dict_set( options, "user_agent", user_agent, 0 );
 	if( referer )
 		av_dict_set( options, "referer", referer, 0 );
-	if( headers ) {
+	if( headers && headers[0] )
 		av_dict_set( options, "headers", headers, 0 );
-		afree( headers );
+	if( credentials && credentials[0] && src )
+		http_credentials_keep( options, src->url, credentials );
+	afree( headers );
+	afree( credentials );
+}
+
+// Opens a url of the stream with FFmpeg's own protocols. The credentials of the stream are added when the url
+// is on their origin and does not redirect (checked by opening it once). Playlists and manifests that FFmpeg's
+// demuxers read on their own take none, those would repeat the headers for the files they name.
+static void ffmpeg_prepare_http( AVDictionary **options, AVIOInterruptCB *cb, const char *url )
+{
+	AVDictionary *plain = NULL, *with = NULL, *probe = NULL;
+	AVIOContext *pb = NULL;
+	int use = 0;
+
+	if( !*options || !av_dict_get( *options, HTTP_CRED_LINES, NULL, 0 ) ) {
+		// nothing to hold back, only the private keys must not reach FFmpeg
+		av_dict_set( options, HTTP_CRED_ORIGIN, NULL, 0 );
+		return;
 	}
+	if( http_request_options( *options, url, &plain, &with ) && !stream_manifest_kind( url ) &&
+			!strcasestr( url, ".m3u8" ) ) {
+		av_dict_copy( &probe, with, 0 );
+		if( avio_open2( &pb, url, AVIO_FLAG_READ, cb, &probe ) >= 0 ) {
+			avio_closep( &pb );
+			use = 1;
+		}
+		av_dict_free( &probe );
+	}
+	av_dict_free( use ? &plain : &with );
+	av_dict_free( options );
+	*options = use ? with : plain;
 }
 
 typedef struct PacketNode {
@@ -206,6 +272,9 @@ typedef struct FF_PRIV
 	int seeking;
 	int 		need_key;
 	int 		last_audio_time;
+
+	ADAPTIVE_STREAM	*hls;	// the stream is played by the segment fetcher (adaptive_stream.c) instead of an FFmpeg demuxer
+	int		hls_audio_stream;	// the audio stream the fetcher was last told the parser plays, -1 for none
 
 	int		apid;
 	int		vpid;
@@ -266,7 +335,10 @@ static void ffmpeg_close_fd_input(FF_PRIV *priv)
 
 static int ffmpeg_open_input(FF_PRIV *priv, const char *url, AVDictionary **options)
 {
-	if (strncmp(url, "fd://", 5)) return avformat_open_input(&priv->fmt, url, NULL, options);
+	if (strncmp(url, "fd://", 5)) {
+		ffmpeg_prepare_http(options, &priv->fmt->interrupt_callback, url);
+		return avformat_open_input(&priv->fmt, url, NULL, options);
+	}
 	int fd;
 	int64_t offset, length;
 	if (stream_fd_parse_url(url, &fd, &offset, &length)) return AVERROR(EINVAL);
@@ -465,6 +537,135 @@ static int is_font_attachment( const char *mimetype, const char *filename )
 
 // ************************************************************
 //
+//	HLS variant selection
+//
+//	Each variant of an HLS master playlist is an AVProgram, and lavf
+//	downloads every variant that has a stream in use. There is no
+//	adaptive switching here, so one variant is chosen and the streams
+//	of the others are discarded.
+//
+// ************************************************************
+#define HLS_PREFERRED_MAX_HEIGHT 1080
+
+static AVStream *hls_variant_video( AVFormatContext *fmt, const AVProgram *program )
+{
+	unsigned int i;
+	for( i = 0; i < program->nb_stream_indexes; i++ ) {
+		AVStream *st = fmt->streams[program->stream_index[i]];
+		if( st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && !(st->disposition & AV_DISPOSITION_ATTACHED_PIC) )
+			return st;
+	}
+	return NULL;
+}
+
+static int64_t hls_program_bandwidth( const AVProgram *program )
+{
+	AVDictionaryEntry *entry = av_dict_get( program->metadata, "variant_bitrate", NULL, 0 );
+	return entry ? strtoll( entry->value, NULL, 10 ) : 0;
+}
+
+// The variant the user picked, told apart by its BANDWIDTH and, when several share it, by its
+// height. Returns -1 when the playlist no longer has it.
+static int hls_find_program( AVFormatContext *fmt, int64_t wanted_bandwidth, int wanted_height )
+{
+	int found = -1;
+	unsigned int p;
+
+	for( p = 0; p < fmt->nb_programs; p++ ) {
+		const AVProgram *program = fmt->programs[p];
+		AVStream *video = hls_variant_video( fmt, program );
+
+		if( !program->nb_stream_indexes || hls_program_bandwidth( program ) != wanted_bandwidth )
+			continue;
+		if( video && video->codecpar->height == wanted_height )
+			return p;
+		if( found < 0 )
+			found = p;
+	}
+	return found;
+}
+
+// The variant the user picked if any. Otherwise the tallest one up to the preferred height, or
+// the smallest one if all are taller, then the highest bandwidth, among the variants using the
+// codec of the first one listed, which is the default the author chose.
+// Returns -1 when there is nothing to choose.
+static int hls_select_program( AVFormatContext *fmt, const STREAM_URL *src )
+{
+	int64_t wanted_bandwidth = player_option( src, "extra_hls_bandwidth", 0 );
+	int wanted_height = player_option( src, "extra_hls_height", 0 );
+	// 0 or less: no limit
+	int max_height = player_option( src, "extra_hls_max_height", HLS_PREFERRED_MAX_HEIGHT );
+	int best = -1, best_video = 0, best_height = 0;
+	int64_t best_bandwidth = 0;
+	enum AVCodecID codec = AV_CODEC_ID_NONE;
+	unsigned int p;
+
+	if( strcmp( fmt->iformat->name, "hls" ) || fmt->nb_programs < 2 )
+		return -1;
+
+	if( wanted_bandwidth > 0 ) {
+		int found = hls_find_program( fmt, wanted_bandwidth, wanted_height );
+		if( found >= 0 )
+			return found;
+	}
+
+	for( p = 0; p < fmt->nb_programs; p++ ) {
+		const AVProgram *program = fmt->programs[p];
+		AVStream *video = hls_variant_video( fmt, program );
+		int64_t bandwidth = hls_program_bandwidth( program );
+		int height = video ? video->codecpar->height : 0;
+		int better;
+
+		if( !program->nb_stream_indexes )
+			continue;
+		if( video ) {
+			if( codec == AV_CODEC_ID_NONE )
+				codec = video->codecpar->codec_id;
+			else if( video->codecpar->codec_id != codec )
+				continue;
+		}
+		if( best < 0 || !!video != best_video ) {
+			// a variant with a picture always wins over an audio only one
+			better = best < 0 || video != NULL;
+		} else if( height != best_height ) {
+			int fits = max_height <= 0 || height <= max_height;
+			int best_fits = max_height <= 0 || best_height <= max_height;
+			better = fits != best_fits ? fits : (fits ? height > best_height : height < best_height);
+		} else {
+			better = bandwidth > best_bandwidth;
+		}
+		if( better ) {
+			best           = p;
+			best_video     = video != NULL;
+			best_height    = height;
+			best_bandwidth = bandwidth;
+		}
+	}
+	return best;
+}
+
+// Whether the stream belongs to other variants only.
+static int hls_is_unused_stream( AVFormatContext *fmt, int selected, unsigned int stream )
+{
+	unsigned int p, i;
+	int in_any = 0;
+
+	if( selected < 0 )
+		return 0;
+	for( p = 0; p < fmt->nb_programs; p++ ) {
+		for( i = 0; i < fmt->programs[p]->nb_stream_indexes; i++ ) {
+			if( fmt->programs[p]->stream_index[i] != stream )
+				continue;
+			if( (int)p == selected )
+				return 0;
+			in_any = 1;
+		}
+	}
+	return in_any;
+}
+
+// ************************************************************
+//
 //	_parse_format
 //
 // ************************************************************
@@ -497,11 +698,17 @@ DBGP serprintf( "start    %d\r\n", priv->start_time );
 	}
 DBGP serprintf("bitrate  %d\r\n", fmt->bit_rate);
 
+	int hls_program = hls_select_program( fmt, priv->s ? &priv->s->src : NULL );
+
 	int i;
 	for(i = 0; i < fmt->nb_streams; i++) {
 		AVStream *st          = fmt->streams[i];
 		AVCodecParameters *codecpar = st->codecpar;
 		int discard = 1;
+
+		if( hls_is_unused_stream( fmt, hls_program, i ) ) {
+			goto DISCARD_STREAM;
+		}
 
 		// For thumbnails: skip non-video streams early to save CPU
 		if ((priv->flags & STREAM_PARSER_THUMB) &&
@@ -1116,6 +1323,124 @@ DBGP serprintf("audio PID    %4d\n", ff_p->apid);
 //	_open
 //
 // ************************************************************
+static int _video_buffered_ms( STREAM *s );
+
+static int adaptive_fetch_buffered_cb( void *opaque )
+{
+	return _video_buffered_ms( (STREAM*)opaque );
+}
+
+// Only a decoder that follows a new resolution by itself (the asynchronous ones, MediaCodec) can
+// play a stream that changes quality. Until the decoder is known, or with another one, the
+// quality stays the one the stream started with.
+static int adaptive_fetch_can_switch_cb( void *opaque )
+{
+	STREAM *s = (STREAM*)opaque;
+	return s->video_dec && s->video_dec->async;
+}
+
+static int adaptive_fetch_interrupt_cb( void *opaque )
+{
+	return ffmpeg_interrupt_cb( opaque );
+}
+
+static int ff_adaptive_fetch = 1;
+
+DECLARE_DEBUG_PARAM( "ffhf", ff_adaptive_fetch );
+
+// Adaptive streams that the segment fetcher can play are played by it: HLS playlists in automatic
+// quality, DASH and Smooth Streaming manifests. It follows the speed of the connection per
+// segment, which FFmpeg's demuxers cannot.
+static ADAPTIVE_STREAM *_open_adaptive_fetch( STREAM *s, int flags )
+{
+	ADAPTIVE_FETCH_PARAMS params;
+	AVDictionary *http = NULL;
+	const char *why = NULL;
+	ADAPTIVE_STREAM *hls;
+	int max_height;
+	int64_t bandwidth = player_option( &s->src, "extra_hls_bandwidth", 0 );
+	int audio_track = (int)player_option( &s->src, "extra_audio_track", 0 );
+	int manifest = stream_manifest_kind( s->src.url );
+	char *lower, *p;
+	int is_playlist;
+
+	if( !ff_adaptive_fetch || (flags & STREAM_PARSER_THUMB) )
+		return NULL;
+	lower = astrdup( s->src.url );
+	if( !lower )
+		return NULL;
+	for( p = lower; *p; p++ )
+		*p = tolower( (unsigned char)*p );
+	is_playlist = strstr( lower, ".m3u8" ) != NULL;
+	afree( lower );
+	// HLS in a quality of the user's choice stays with FFmpeg's demuxer, the manifests have no other
+	if( !manifest && (!is_playlist || (bandwidth > 0 && audio_track <= 0)) )
+		return NULL;
+
+	ffmpeg_set_http_options( &http, &s->src );
+	max_height = player_option( &s->src, "extra_hls_max_height", HLS_PREFERRED_MAX_HEIGHT );
+	memset( &params, 0, sizeof( params ) );
+	params.http = http;
+	params.interrupt = adaptive_fetch_interrupt_cb;
+	params.buffered_ms = adaptive_fetch_buffered_cb;
+	params.can_switch = adaptive_fetch_can_switch_cb;
+	params.opaque = s;
+	params.max_height = max_height > 0 ? max_height : 0;
+	params.fixed_bandwidth = bandwidth > 0 ? bandwidth : 0;
+	params.audio_track = audio_track > 0 ? audio_track : 0;
+	hls = adaptive_stream_open( s->src.url, &params, &why );
+	av_dict_free( &http );
+	if( hls )
+		serprintf( "FFMPEG: adaptive stream played by the segment fetcher\n" );
+	else
+		serprintf( "FFMPEG: segment fetcher not used: %s\n", why ? why : "?" );
+	return hls;
+}
+
+// The qualities and the audio in other languages the manifest offers go to the app with the other tracks
+static void _stream_choices( ADAPTIVE_STREAM *hls, AV_PROPERTIES *av )
+{
+	HLS_QUALITY qualities[STREAM_VARIANT_MAX];
+	const char *languages[STREAM_AUDIO_ALT_MAX], *names[STREAM_AUDIO_ALT_MAX];
+	int numbers[STREAM_AUDIO_ALT_MAX];
+	int i, n = adaptive_stream_qualities( hls, qualities, STREAM_VARIANT_MAX );
+
+	av->variants = n;
+	for( i = 0; i < n; i++ ) {
+		av->variant[i].width = qualities[i].width;
+		av->variant[i].height = qualities[i].height;
+		av->variant[i].bandwidth = qualities[i].bandwidth > INT_MAX ? INT_MAX : (int)qualities[i].bandwidth;
+		av->variant[i].codec = qualities[i].codec;
+	}
+	n = adaptive_stream_audio_choices( hls, languages, names, numbers, STREAM_AUDIO_ALT_MAX );
+	av->audio_alts = n;
+	for( i = 0; i < n; i++ ) {
+		snprintf( av->audio_alt[i].language, sizeof(av->audio_alt[i].language), "%s", languages[i] ? languages[i] : "" );
+		snprintf( av->audio_alt[i].name, sizeof(av->audio_alt[i].name), "%s", names[i] ? names[i] : "" );
+		av->audio_alt[i].track = numbers[i];
+	}
+serprintf( "FFMPEG: stream offers %d qualities and %d audio languages\r\n", av->variants, av->audio_alts );
+}
+
+static const char *_manifest_sub_language( void *ctx, int index );
+static int _manifest_sub_write( void *ctx, int index, int64_t media_start_ms, const char *path );
+
+// The segment fetcher lists the audio it can switch to as audio streams and reads the segments of the one the player plays
+static void _sync_audio_choice( STREAM *s )
+{
+	int stream = s->audio->valid ? s->audio->stream : -1;
+	int64_t position_us;
+
+	if( !ff_p->hls || stream < 0 || stream == ff_p->hls_audio_stream )
+		return;
+	ff_p->hls_audio_stream = stream;
+	position_us = ((int64_t)stream_get_current_time( s, NULL ) + ff_p->start_time) * AV_TIME_BASE / 1000;
+	// the audio queued so far is the language that was played: when the new one stands in, it goes (a seek, the way a
+	// seekable stream gets here, clears it as well), the new one is read from the position that is played
+	if( adaptive_stream_select_audio( ff_p->hls, stream, position_us ) > 0 )
+		_flush_packets( &ff_p->aq, "AUD" );
+}
+
 static int _open( STREAM *s, int buffer_size, int flags )
 {
 DBGS serprintf("FFMPEG: open: %s, buffer_size: %d\r\n", s->src.url, buffer_size);
@@ -1126,6 +1451,7 @@ DBGS serprintf("FFMPEG: open: %s, buffer_size: %d\r\n", s->src.url, buffer_size)
 	}
 	
 	memset( ff_p, 0, sizeof( FF_PRIV ) );
+	ff_p->hls_audio_stream = -1;
 	av_init_props( ff_p );
 	ff_p->s = s;
 	
@@ -1197,7 +1523,26 @@ DBGP serprintf("max_delay: %d\n", ff_p->fmt->max_delay);
 	ffmpeg_set_http_options(&ff_p->fmt_opts, &s->src);
 DBGP serprintf("FFMPEG: opening url [%s]\r\n", s->src.url);
 
-	if( ffmpeg_open_input(ff_p, s->src.url, &ff_p->fmt_opts) != 0) {
+	ff_p->hls = _open_adaptive_fetch( s, flags );
+	int open_failed = ff_p->hls ? adaptive_stream_open_input( ff_p->hls, &ff_p->fmt, &ff_p->fmt_opts ) < 0 :
+			ffmpeg_open_input(ff_p, s->src.url, &ff_p->fmt_opts) != 0;
+	if( open_failed && ff_p->hls && stream_manifest_kind( s->src.url ) != 2 && !stream_abort( s ) && !s->parser_interrupt ) {
+		// whatever the fetcher could not open, FFmpeg's own HLS or DASH demuxer may. Smooth Streaming has no
+		// demuxer in FFmpeg: there the open simply fails
+serprintf("FFMPEG: segment fetcher could not open [%s], using FFmpeg's demuxer\r\n", s->src.url);
+		if( ff_p->fmt ) adaptive_stream_close_input( ff_p->hls, &ff_p->fmt );
+		adaptive_stream_close( &ff_p->hls );
+		av_dict_free( &ff_p->fmt_opts );
+		ff_p->fmt = avformat_alloc_context();
+		if( !ff_p->fmt ) goto ErrorExit4;
+		ff_p->fmt->max_delay = max_delay;
+		ff_p->fmt->interrupt_callback.callback = ffmpeg_interrupt_cb;
+		ff_p->fmt->interrupt_callback.opaque   = s;
+		av_dict_set(&ff_p->fmt_opts, "probesize", "10000000", 0);
+		ffmpeg_set_http_options(&ff_p->fmt_opts, &s->src);
+		open_failed = ffmpeg_open_input(ff_p, s->src.url, &ff_p->fmt_opts) != 0;
+	}
+	if( open_failed ) {
 serprintf("FFMPEG: cannot open file [%s]\r\n", s->src.url);
 		goto ErrorExit4;
 	}
@@ -1231,16 +1576,36 @@ DBGP serprintf("info\r\n");
 			}
 			afree(opts);
 		}
-	} else {
-		// Normal mode: analyze all streams
+	} else if( !(ff_p->hls && adaptive_stream_probed( ff_p->hls )) ) {
+		// Normal mode: analyze all streams (the segment fetcher did it for a stream in two parts)
 		if (avformat_find_stream_info(ff_p->fmt, NULL) < 0) {
 			printf("FFMPEG: cannot find stream info\r\n");
 		}
 	}
 
+	if( ff_p->hls && adaptive_stream_duration_ms( ff_p->hls ) > 0 ) {
+		// the demuxer only saw the first segments
+		ff_p->fmt->duration = adaptive_stream_duration_ms( ff_p->hls ) * 1000;
+	}
+
 	if (_parse_format(ff_p)) goto ErrorExit4;
 
+	if( ff_p->hls )
+		_stream_choices( ff_p->hls, &ff_p->av );
 	memcpy( &s->av, &ff_p->av, sizeof( AV_PROPERTIES ) );
+
+	if( ff_p->hls ) {
+		// the subtitle tracks of the manifest go through the pipeline of external subtitle files
+		const char *languages[16];
+		int n = adaptive_stream_subtitles( ff_p->hls, languages, 16 );
+		if( n > 0 ) {
+			s->manifest_sub_count = n > 16 ? 16 : n;
+			s->manifest_sub_start_ms = ff_p->fmt->start_time != AV_NOPTS_VALUE ? ff_p->fmt->start_time / 1000 : 0;
+			s->manifest_sub_language = _manifest_sub_language;
+			s->manifest_sub_write = _manifest_sub_write;
+			s->manifest_sub_ctx = ff_p->hls;
+		}
+	}
 
 	s->duration = ff_p->duration;
 	s->size     = ff_p->size;
@@ -1274,7 +1639,11 @@ DBGP serprintf("info\r\n");
 
 ErrorExit4:
 ErrorExit3:
-	if (ff_p->fmt) avformat_close_input(&ff_p->fmt);
+	if (ff_p->fmt) {
+		if( ff_p->hls ) adaptive_stream_close_input( ff_p->hls, &ff_p->fmt );
+		else avformat_close_input(&ff_p->fmt);
+	}
+	adaptive_stream_close( &ff_p->hls );
 	ffmpeg_close_fd_input(ff_p);
 	av_dict_free(&ff_p->fmt_opts);
 	avformat_network_deinit();
@@ -1285,6 +1654,18 @@ ErrorExit:
 	s->parser_priv = NULL;
 	
 	return 1;
+}
+
+static const char *_manifest_sub_language( void *ctx, int index )
+{
+	const char *languages[16];
+	int n = adaptive_stream_subtitles( (ADAPTIVE_STREAM *)ctx, languages, 16 );
+	return index >= 0 && index < n && index < 16 ? languages[index] : NULL;
+}
+
+static int _manifest_sub_write( void *ctx, int index, int64_t media_start_ms, const char *path )
+{
+	return adaptive_stream_write_subtitle( (ADAPTIVE_STREAM *)ctx, index, media_start_ms, path );
 }
 
 // ************************************************************
@@ -1300,11 +1681,17 @@ serprintf("FFMPEG: not open!\r\n" );
 		return 1;
 	} 
 	s->parser_open = 0;
+	s->manifest_sub_write = NULL;
+	s->manifest_sub_language = NULL;
+	s->manifest_sub_ctx = NULL;
+	s->manifest_sub_count = 0;
 	if( ff_p ) {
 		if( ff_p->fmt ) {
 			// Close the video file
-			avformat_close_input(&ff_p->fmt);
+			if( ff_p->hls ) adaptive_stream_close_input( ff_p->hls, &ff_p->fmt );
+			else avformat_close_input(&ff_p->fmt);
 		}
+		adaptive_stream_close( &ff_p->hls );
 
 
 		ffmpeg_close_fd_input(ff_p);
@@ -1702,6 +2089,26 @@ static int _get_subtitle_time( STREAM *s, AVPacket *packet )
 
 // ************************************************************
 //
+//	Buffered video, used by the HLS segment fetcher (adaptive_fetch.c)
+//
+// ************************************************************
+static int _video_buffered_ms( STREAM *s )
+{
+	int buffered = 0;
+	pthread_mutex_lock( &ff_p->vq.mutex );
+	PacketNode *first = (PacketNode*)ff_p->vq.list.first;
+	PacketNode *last  = (PacketNode*)ff_p->vq.list.last;
+	if( first && last && first->packet.dts != AV_NOPTS_VALUE && last->packet.dts != AV_NOPTS_VALUE ) {
+		INT64 span = _get_video_timestamp(s, &last->packet, last->packet.dts) -
+			_get_video_timestamp(s, &first->packet, first->packet.dts);
+		buffered = span > 0 && span < INT_MAX ? span : 0;
+	}
+	pthread_mutex_unlock( &ff_p->vq.mutex );
+	return buffered;
+}
+
+// ************************************************************
+//
 //	_parse_once
 //
 // ************************************************************
@@ -2036,7 +2443,8 @@ DBGP serprintf("FFMPEG: sleep\r\n");
 	int diag_video_queue = trace_demux ? queue_packets(&ff_p->vq) : -1;
 	int64_t diag_bytes_before = trace_demux && fmt->pb ? fmt->pb->bytes_read : -1;
 	slow_call_diag_t demux_diag = slow_call_diag_begin(trace_demux);
-	int result = av_read_frame(fmt, &packet);
+	_sync_audio_choice( s );
+	int result = ff_p->hls ? adaptive_stream_read( ff_p->hls, &packet ) : av_read_frame(fmt, &packet);
 	slow_call_diag_end(demux_diag, "av_read_frame", result,
 		demux_diag.active && fmt->pb && diag_bytes_before >= 0 ? fmt->pb->bytes_read - diag_bytes_before : -1,
 		diag_audio_queue, diag_video_queue);
@@ -2211,6 +2619,7 @@ static int _pauseable( STREAM *s )
 static int _seekable(STREAM *s)
 {
 	if (s->etype == ETYPE_RTSP) return 0;
+	if (ff_p->hls) return !adaptive_stream_is_live( ff_p->hls );
 	AVFormatContext *fmt = ff_p->fmt;
 	if (fmt->pb) return !!(fmt->pb->seekable & AVIO_SEEKABLE_NORMAL);
 	// Demuxers such as HLS own their I/O and provide timestamp seeks.
@@ -2276,9 +2685,11 @@ DBGP serprintf("FFMPEG: new pos: %lld\r\n", new_pos );
 	int64_t seek_min    = dir == STREAM_SEEK_FORWARD ? new_pos : INT64_MIN;
 	int64_t seek_max    = dir == STREAM_SEEK_BACKWARD ? new_pos : INT64_MAX;
 
-	int ret = avformat_seek_file( fmt, -1, seek_min, new_pos, seek_max, av_flags);
+	_sync_audio_choice( s );
+	int ret = ff_p->hls ? adaptive_stream_seek( ff_p->hls, new_pos ) :
+		avformat_seek_file( fmt, -1, seek_min, new_pos, seek_max, av_flags);
 
-	if( ret < 0 ) {
+	if( ret < 0 && !ff_p->hls ) {
 		// The timestamp seek can fail when the target lies past the last
 		// keyframe (e.g. a seek at/near the end of the file), even though a
 		// valid keyframe exists earlier. Retry as a backward keyframe seek so
@@ -2481,6 +2892,76 @@ static STREAM_CHUNK *_peek_n_audio_chunk(STREAM *s, int n, UCHAR **data )
 	return sc;
 }
 
+// ***********************************************************
+//
+//	_adaptive_video_changed
+//
+//	The fetcher tells the size and the codec extradata of the quality a key frame belongs to (see add_video_params()
+//	in adaptive_fetch.c). When they are not those the engine has, the engine is given the new ones with the key frame:
+//	a quality with another size or profile has its decoder opened again, as for any stream whose video properties change.
+//	Returns 1 when that is to be done, 0 when what the decoder has will do (a quality of the same size and profile,
+//	the parameter sets in the packets take care of the rest).
+//
+// ***********************************************************
+static int ff_reconfigure = 1;
+
+DECLARE_DEBUG_PARAM( "ffrc", ff_reconfigure );
+
+// The bytes of an avcC or hvcC that say which profile and level the stream is: it is the same decoder if they are.
+static int extra_profile_differs( int hevc, const uint8_t *a, int a_size, const uint8_t *b, int b_size )
+{
+	int n = hevc ? 13 : 4;      // configurationVersion, then profile, compatibility and level (HEVC: space, tier, ... level)
+
+	if( a_size < n || b_size < n )
+		return a_size != b_size;
+	return memcmp( a + 1, b + 1, n - 1 ) != 0;
+}
+
+static int _adaptive_video_changed( STREAM *s, const AVPacket *packet )
+{
+	VIDEO_PROPERTIES *video = ff_p->video;
+	size_t extra_size = 0, meta_size = 0;
+	const uint8_t *extra, *meta;
+	const uint8_t *old;
+	int old_size, width = 0, height = 0, hevc, reopen;
+	AVDictionary *dict = NULL;
+	AVDictionaryEntry *size;
+
+	if( !ff_reconfigure || !ff_p->hls || !video )
+		return 0;
+	if( video->format != VIDEO_FORMAT_H264 && video->format != VIDEO_FORMAT_HEVC )
+		return 0;
+	meta  = av_packet_get_side_data( packet, AV_PKT_DATA_STRINGS_METADATA, &meta_size );
+	extra = av_packet_get_side_data( packet, AV_PKT_DATA_NEW_EXTRADATA, &extra_size );
+	if( !meta || !extra || extra_size == 0 || extra_size > sizeof( video->extraData ) )
+		return 0;
+	if( av_packet_unpack_dictionary( meta, meta_size, &dict ) < 0 )
+		return 0;
+	size = av_dict_get( dict, ADAPTIVE_VIDEO_SIZE, NULL, 0 );
+	if( !size || sscanf( size->value, "%dx%d", &width, &height ) != 2 )
+		width = height = 0;
+	av_dict_free( &dict );
+	if( width <= 0 || height <= 0 )
+		return 0;
+	old      = video->extraDataSize ? video->extraData : video->extraData2;
+	old_size = video->extraDataSize ? video->extraDataSize : video->extraDataSize2;
+	if( width == video->width && height == video->height && old_size == (int)extra_size && old && !memcmp( old, extra, extra_size ) )
+		return 0;
+	hevc   = video->format == VIDEO_FORMAT_HEVC;
+	reopen = width != video->width || height != video->height ||
+			extra_profile_differs( hevc, old, old_size, extra, (int)extra_size );
+	// the properties the engine is to get: what it had, with the new size and extradata (it works out the rest
+	// from them, as when it opened the stream)
+	video->width  = width;
+	video->height = height;
+	memcpy( video->extraData, extra, extra_size );
+	video->extraDataSize  = (int)extra_size;
+	video->extraData2     = NULL;
+	video->extraDataSize2 = 0;
+serprintf( "FFMPEG: video quality is now %dx%d%s\n", width, height, reopen ? ", decoder to be opened again" : "" );
+	return reopen ? 1 : 0;
+}
+
 // ************************************************************
 //
 //	_get_video_cdata
@@ -2543,6 +3024,11 @@ DBGC8  serprintf("V    siz %6d  pos %8lld %d tim %8d  pkt %6d  %8d\r\n", packet-
 			if( changed ) {
 				cdata->changed = &ff_p->av;
 			}
+		}
+		// a quality of an adaptive stream that needs another decoder setup (size, profile)
+		if( !cdata->changed && ff_p->hls && _adaptive_video_changed( s, packet ) ) {
+			cdata->changed = &ff_p->av;
+			cdata->video_reopen = 1;
 		}
 	}
 

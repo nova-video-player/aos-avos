@@ -320,7 +320,7 @@ int acodecs_get_dovi_mode(void)
 int acodecs_is_supported(int format, int is_video, int is_sw_allowed)
 {
 	int i;
-	const char *types[4] = { NULL, NULL, NULL, NULL };
+	const char *types[5] = { NULL, NULL, NULL, NULL, NULL };
 
 	DBG serprintf("acodecs_is_supported(%d, is_video %d)\n", format, is_video);
 	// to have the disable SW fake HW codec in Android via CodecDiscovery
@@ -338,10 +338,15 @@ int acodecs_is_supported(int format, int is_video, int is_sw_allowed)
 		case VIDEO_FORMAT_WMV2:
 		case VIDEO_FORMAT_WMV3:
 		case VIDEO_FORMAT_WMV3B:
+			types[0] = "video/x-ms-wmv";
+			types[1] = "video/wmv";
+			types[2] = "video/wmv9";
+			break;
 		case VIDEO_FORMAT_VC1:
 			types[0] = "video/x-ms-wmv";
 			types[1] = "video/wmv";
 			types[2] = "video/wmv9";
+			types[3] = "video/vc1";	// Amlogic Codec2
 			break;
 		case VIDEO_FORMAT_HEVC:
 			types[0] = "video/hevc";

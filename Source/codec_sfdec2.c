@@ -290,9 +290,12 @@ typedef struct priv {
 	int reorder_pts;
 	int pts_reorder_depth;
 	int repair_decode_order_pts;
+	int pts_is_dts;
 	int pts_input_monotonic;
 	int pts_input_seen;
 	int pts_input_last;
+	int vc1_last_display;
+	int vc1_frame_ms;
 	int pts_repair_logged;
 	VIDEO_PTS_RECOVERY output_pts;
 	int input_eos;
@@ -3240,11 +3243,26 @@ DBGCV3 CLOG("sfdec_read <- size %dx%d (%d)", read_out.size.width, read_out.size.
 		int fifo_time = -1;
 		if( p->repair_decode_order_pts ) {
 			fifo_time = XDM_ts_get( &p->XDM_ctx );
+			// A picture is never shown before its own decoding time. Skipping older
+			// entries also realigns the queue when the decoder omits pictures, as
+			// it does with the leading B-frames after a seek.
+			while( p->pts_is_dts && p->pts_input_monotonic && fifo_time != -1 && fifo_time < time )
+				fifo_time = XDM_ts_get( &p->XDM_ctx );
+			// The last B-picture can consume the final DTS before MediaCodec
+			// releases the delayed reference on drain. Extend the timeline once
+			// by the last input interval, in media time.
+			if( p->pts_is_dts && p->pts_input_monotonic && p->input_eos && fifo_time == -1 &&
+			    p->vc1_last_display == p->pts_input_last && time >= 0 && time <= p->vc1_last_display &&
+			    p->vc1_frame_ms > 0 && p->vc1_frame_ms <= VIDEO_PTS_MAX_SPAN_MS &&
+			    p->vc1_last_display <= INT_MAX - p->vc1_frame_ms )
+				fifo_time = p->vc1_last_display + p->vc1_frame_ms;
 		}
 		if( p->repair_decode_order_pts &&
 		    p->pts_input_seen > p->pts_reorder_depth &&
 		    p->pts_input_monotonic && fifo_time != -1 ) {
 			out_time = fifo_time;
+			if( p->pts_is_dts )
+				p->vc1_last_display = out_time;
 			video_pts_reset(&p->output_pts);
 			if( !p->pts_repair_logged ) {
 				CLOG("decode-order PTS repair active: depth=%d seen=%d decoder_ts=%d fifo_ts=%d",
@@ -3409,8 +3427,12 @@ static int videodec_open(STREAM_DEC_VIDEO *dec, VIDEO_PROPERTIES *video, void *c
 		case VIDEO_FORMAT_WMV2:
 		case VIDEO_FORMAT_WMV3:
 		case VIDEO_FORMAT_WMV3B:
-		case VIDEO_FORMAT_VC1:
 			sfdec_codec = SFDEC_VIDEO_WMV;
+			break;
+		case VIDEO_FORMAT_VC1:
+			// Amlogic Codec2 declares its decoder as video/vc1 only.
+			sfdec_codec = !acodecs_is_type_supported("video/x-ms-wmv", 0) &&
+				acodecs_is_type_supported("video/vc1", 0) ? SFDEC_VIDEO_VC1 : SFDEC_VIDEO_WMV;
 			break;
 		default:
 			CLOG("open reject: unsupported format=%d subfmt=%d profile=%d", effective_format, video->subfmt, video->profile);
@@ -3524,11 +3546,16 @@ retry_decoder_candidate:
 	// they can replace non-monotonic MediaCodec output timestamps for that case.
 	// With reordered input, use the same output checks as other codecs.
 	p->pts_reorder_depth = video->reorder_depth;
-	p->repair_decode_order_pts = effective_format == VIDEO_FORMAT_HEVC &&
+	// Matroska VC-1 normally has decode-order timestamps only, so reference
+	// pictures leave the decoder with a timestamp that is too early.
+	p->pts_is_dts = effective_format == VIDEO_FORMAT_VC1;
+	p->repair_decode_order_pts = (effective_format == VIDEO_FORMAT_HEVC || p->pts_is_dts) &&
 		p->pts_reorder_depth > 0;
 	p->pts_input_monotonic = 1;
 	p->pts_input_seen = 0;
 	p->pts_input_last = INT_MIN;
+	p->vc1_last_display = -1;
+	p->vc1_frame_ms = 0;
 	p->pts_repair_logged = 0;
 	video_pts_reset(&p->output_pts);
 	p->input_eos = p->output_eos = 0;
@@ -3813,6 +3840,8 @@ DBGCV CLOG("%c %8d: %d/%d", frame_type(d->type), d->time, ret, d->size);
 			if( p->pts_input_seen > 0 && media_time < p->pts_input_last ) {
 				p->pts_input_monotonic = 0;
 			}
+			if( p->pts_is_dts && p->pts_input_seen > 0 && p->pts_input_monotonic && p->pts_input_last >= 0 )
+				p->vc1_frame_ms = media_time - p->pts_input_last;
 			p->pts_input_last = media_time;
 			p->pts_input_seen++;
 		}
@@ -3953,6 +3982,8 @@ DBGCV	CLOG();
 	p->pts_input_monotonic = 1;
 	p->pts_input_seen = 0;
 	p->pts_input_last = INT_MIN;
+	p->vc1_last_display = -1;
+	p->vc1_frame_ms = 0;
 	p->pts_repair_logged = 0;
 	video_pts_reset(&p->output_pts);
 	__atomic_add_fetch(&p->dovi_flush_gen, 1, __ATOMIC_RELEASE);

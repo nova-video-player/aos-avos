@@ -137,7 +137,7 @@ int main(void) {
 #define DBGCV3 if (0)
 typedef struct {
     int pts_reorder_depth, pts_input_seen, pts_input_last, pts_input_monotonic;
-    int repair_decode_order_pts, reorder_pts, pts_repair_logged;
+    int repair_decode_order_pts, pts_is_dts, reorder_pts, pts_repair_logged;
     VIDEO_PTS_RECOVERY output_pts;
     struct XDM_ctx XDM_ctx;
 } decoder;
@@ -172,6 +172,68 @@ int main(void) {
         }
         assert(!d.output_pts.count);
     }
+    return 0;
+}
+''')
+
+    def test_vc1_decode_order_timestamps(self):
+        """Matroska VC-1 has decode-order timestamps only; show them in order."""
+        codec = source('codec_sfdec2.c')
+        start = codec.index('p->pts_is_dts = ')
+        policy = codec[start:codec.index('p->pts_input_monotonic = 1;', start)]
+        start = codec.index('int fifo_time = -1;')
+        output = codec[start:codec.index('ret = XDM_id_get(', start)]
+        submit = extract(codec, 'if( ret == d->size && ret > 0 ) {')
+        xdm = source('xdm_utils.c')
+        run_c(r'''
+#include <assert.h>
+#include "av.h"
+#include "video_pts_recovery.h"
+#include "xdm_utils.h"
+#define CLOG(...) ((void)0)
+#define DBGCV if (0)
+#define DBGCV3 if (0)
+typedef struct {
+    int pts_reorder_depth, pts_input_seen, pts_input_last, pts_input_monotonic;
+    int repair_decode_order_pts, pts_is_dts, reorder_pts, pts_repair_logged;
+    VIDEO_PTS_RECOVERY output_pts;
+    struct XDM_ctx XDM_ctx;
+} decoder;
+''' + xdm[xdm.index('void XDM_id_flush('):] + r'''
+static void arm(decoder *p, int effective_format) {
+''' + policy + r'''
+}
+static void submit(decoder *p, int media_time) {
+    struct { int size, type, user_ID; } frame = {1, 0, 0}, *d = &frame;
+    int ret = 1;
+''' + submit + r'''
+}
+static int output(decoder *p, int time) {
+    int out_time;
+''' + output + r'''
+    return out_time;
+}
+int main(void) {
+    // I P B P B P B: the decoder returns I B P B P B P with the input timestamps.
+    decoder d = {.pts_reorder_depth = 1, .pts_input_monotonic = 1, .reorder_pts = 1};
+    arm(&d, VIDEO_FORMAT_VC1);
+    video_pts_reset(&d.output_pts);
+    XDM_id_flush(&d.XDM_ctx);
+    XDM_ts_flush(&d.XDM_ctx);
+    for (int i = 0; i < 13; i++) submit(&d, i * 42);
+    for (int i = 0; i < 12; i++) {
+        // B-frames keep their timestamp, references follow them. The decoder
+        // omits the B-frame with timestamp 6; the later ones must not shift.
+        int raw = i == 0 ? 0 : (i % 2 ? i + 1 : i - 1);
+        if (raw == 6) continue;
+        assert(output(&d, raw * 42) == (i == 0 ? 0 : raw == 5 ? 6 : i + 1) * 42);
+    }
+    // Formats with correct timestamps, and streams without B-frames, stay as they are.
+    arm(&d, VIDEO_FORMAT_H264);
+    assert(!d.repair_decode_order_pts);
+    d.pts_reorder_depth = 0;
+    arm(&d, VIDEO_FORMAT_VC1);
+    assert(!d.repair_decode_order_pts);
     return 0;
 }
 ''')

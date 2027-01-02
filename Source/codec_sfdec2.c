@@ -290,6 +290,7 @@ typedef struct priv {
 	int reorder_pts;
 	int pts_reorder_depth;
 	int repair_decode_order_pts;
+	int pts_is_dts;
 	int pts_input_monotonic;
 	int pts_input_seen;
 	int pts_input_last;
@@ -3240,6 +3241,11 @@ DBGCV3 CLOG("sfdec_read <- size %dx%d (%d)", read_out.size.width, read_out.size.
 		int fifo_time = -1;
 		if( p->repair_decode_order_pts ) {
 			fifo_time = XDM_ts_get( &p->XDM_ctx );
+			// A picture is never shown before its own decoding time. Skipping older
+			// entries also realigns the queue when the decoder omits pictures, as
+			// it does with the leading B-frames after a seek.
+			while( p->pts_is_dts && p->pts_input_monotonic && fifo_time != -1 && fifo_time < time )
+				fifo_time = XDM_ts_get( &p->XDM_ctx );
 		}
 		if( p->repair_decode_order_pts &&
 		    p->pts_input_seen > p->pts_reorder_depth &&
@@ -3528,7 +3534,10 @@ retry_decoder_candidate:
 	// they can replace non-monotonic MediaCodec output timestamps for that case.
 	// With reordered input, use the same output checks as other codecs.
 	p->pts_reorder_depth = video->reorder_depth;
-	p->repair_decode_order_pts = effective_format == VIDEO_FORMAT_HEVC &&
+	// Matroska VC-1 normally has decode-order timestamps only, so reference
+	// pictures leave the decoder with a timestamp that is too early.
+	p->pts_is_dts = effective_format == VIDEO_FORMAT_VC1;
+	p->repair_decode_order_pts = (effective_format == VIDEO_FORMAT_HEVC || p->pts_is_dts) &&
 		p->pts_reorder_depth > 0;
 	p->pts_input_monotonic = 1;
 	p->pts_input_seen = 0;

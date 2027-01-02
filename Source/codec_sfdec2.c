@@ -3409,8 +3409,12 @@ static int videodec_open(STREAM_DEC_VIDEO *dec, VIDEO_PROPERTIES *video, void *c
 		case VIDEO_FORMAT_WMV2:
 		case VIDEO_FORMAT_WMV3:
 		case VIDEO_FORMAT_WMV3B:
-		case VIDEO_FORMAT_VC1:
 			sfdec_codec = SFDEC_VIDEO_WMV;
+			break;
+		case VIDEO_FORMAT_VC1:
+			// Amlogic Codec2 declares its decoder as video/vc1 only.
+			sfdec_codec = !acodecs_is_type_supported("video/x-ms-wmv", 0) &&
+				acodecs_is_type_supported("video/vc1", 0) ? SFDEC_VIDEO_VC1 : SFDEC_VIDEO_WMV;
 			break;
 		default:
 			CLOG("open reject: unsupported format=%d subfmt=%d profile=%d", effective_format, video->subfmt, video->profile);

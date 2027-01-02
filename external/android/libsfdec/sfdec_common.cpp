@@ -37,6 +37,8 @@ const char *get_mimetype(sfdec_codec_t codec)
             return "video/mpeg2";
         case SFDEC_VIDEO_WMV:
             return "video/x-ms-wmv";
+        case SFDEC_VIDEO_VC1:
+            return "video/vc1";
 	case SFDEC_AUDIO_MP3:
             return "audio/mpeg";
 	case SFDEC_AUDIO_AAC:
